@@ -5,6 +5,7 @@
 #include "drivers/board/board.h"
 #include "drivers/msp430/cs.h"
 #include "drivers/msp430/uart.h"
+#include "nes/link_config.h"
 #include "drivers/msp430/timer.h"
 #include "drivers/msp430/hal_common.h"
 #include "nes/cpu6502.h"
@@ -27,7 +28,7 @@ int _system_pre_init(void)
 #define FRAME_CYCLES    29780u
 #define VBLANK_CYCLES   2273u
 #define SPRITE0_CYCLES  3500u           /* CPU cycles from frame top to the HUD sprite 0 hit */
-#define MIN_RENDER_GAP  2u              /* render at most every 2nd frame (picture ~15-20 ms: render 6-8 ms, encode 9-14 ms) */
+#define MIN_RENDER_GAP  1u              /* render at most every 2nd frame (picture ~15-20 ms: render 6-8 ms, encode 9-14 ms) */
 #define FRAME_MCLK      (MCLK_HZ / 60u)  /* 60 Hz pacing */
 #define MCLK_HZ         16000000ul
 #define STATS_PERIOD    MCLK_HZ          /* window title update, in MCLK cycles (~1 s) */
@@ -44,9 +45,12 @@ static uint8_t s_fb[FB_SIZE] = { 0 };
 static volatile bool s_repaint;
 static volatile bool s_reset;      /* Ctrl+R, or S1+S2 held: power-cycle the emulated console */
 
+static volatile uint16_t s_rx_errors;   /* RX framing/overrun errors since boot */
+
 static bool on_uart_rx(uart_id_t id, uint8_t b, bool err)
 {
-    (void)id; (void)err;
+    (void)id;
+    if (err) { s_rx_errors++; return false; }            /* framing/overrun: drop the byte */
     if (b == 0x0Cu) { s_repaint = true; return true; }   /* Ctrl+L: full repaint */
     if (b == 0x12u) { s_reset = true; return true; }     /* Ctrl+R: reset the console */
     if (b == 0x14u) { s_kbd_cmd = KCMD_SAVE; return true; }   /* Ctrl+T: save state (fallback for F5) */
@@ -124,6 +128,7 @@ static void stats_report(uint32_t elapsed, uint16_t frames, uint16_t rendered,
     pos = put_str(pos, "+");
     pos = put_dec(pos, (rendered != 0u) ? (pres_cyc / rendered / (MCLK_HZ / 1000u)) : 0u);
     pos = put_str(pos, "ms");
+    if (s_rx_errors != 0u) { pos = put_str(pos, " rxerr "); pos = put_dec(pos, s_rx_errors); }
 #ifdef PPU_PROF
     extern uint32_t disp_prof_red;
     extern uint16_t disp_prof_cells, disp_prof_rows, disp_prof_fast, disp_prof_emit;
@@ -268,7 +273,7 @@ int main(void)
     (void)cs_init(&cs_cfg);
 
     board_uart_pins(true);
-    uart_config_t u_cfg = { 115200ul, UART_CLK_SMCLK, s_uart_tx_buf, sizeof(s_uart_tx_buf), on_uart_rx };
+    uart_config_t u_cfg = { UART_BAUD, UART_CLK_SMCLK, s_uart_tx_buf, sizeof(s_uart_tx_buf), on_uart_rx, UART_TX_DMA };
     (void)uart_init(UART_A0, &u_cfg);
     __enable_interrupt();
 

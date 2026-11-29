@@ -61,6 +61,7 @@ typedef struct
     uint8_t           *tx_buf;      /* ring buffer, owned by the caller */
     uint16_t           tx_size;     /* >= 2; one slot stays free */
     uart_rx_callback_t rx_cb;       /* NULL: receiver interrupt off */
+    bool               dma_tx;      /* A0 only: DMA channel 0 feeds TXBUF from the ring (no TX interrupt per byte) */
 } uart_config_t;
 
 /*

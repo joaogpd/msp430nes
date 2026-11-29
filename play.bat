@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "BAUD=115200"
+set "BAUD=0"
 set "MODE=auto"
 
 for %%A in (%*) do (

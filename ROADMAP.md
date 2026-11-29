@@ -146,9 +146,11 @@ Do these first, in this order:
 - [ ] Even with the LCD, PuTTY can stay connected as a keyboard-only input.
 
 ### Phase 6: high-baud terminal (FTDI)
-- [ ] Drive UART TX with DMA (UCA0 TXIFG trigger) from a double buffer. Per-byte interrupts would eat about 30% of the CPU at 1 Mbaud.
-- [ ] Use 1 Mbaud (exact from 16 MHz with full oversampling), and try 2 Mbaud.
-- [ ] Set the FTDI latency timer to 1 ms.
+- [x] UART TX by DMA channel 0 (trigger 15 = UCA0TXIFG; MSP430FR5994 numbering, not 17) straight from the 8 KB FRAM ring; wrap-around is a second chunk started from the DMA ISR. The first byte of a chunk is fired with DMAREQ (the trigger is an edge; TXIFG is already set when idle). `uart_write` copies with interrupts on, so a long critical section no longer overruns RX.
+- [x] 1 Mbaud (`UART_BAUD` in `nes/link_config.h`, 16 MHz / 16, UCOS16), FTDI on COM6. RX of pad packets: no errors (`rxerr` shows in the title only when nonzero).
+- [x] `MIN_RENDER_GAP` 2 -> 1: pictures/s 25-28 -> 45-60, speed 75-97% (now CPU-bound: render 5 + encode 3-7 ms).
+- [x] 2 Mbaud tried (N=8): hundreds of RX errors, and no speed gain (CPU-bound). Stay at 1 Mbaud.
+- [x] FTDI latency timer 1 ms: set by hand in Device Manager.
 - [ ] Optional at high baud: 256-colour palette, or 128 columns wide.
 
 ### Phase 6.5: sound (software mixer through PWM)

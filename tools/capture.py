@@ -291,8 +291,12 @@ def decode_and_report(data, label, png_name="screen.png"):
 
 
 def find_port():
+    """FTDI module first (1 Mbaud, firmware UART_BAUD), else the LaunchPad's own COM port (115200)."""
     from serial.tools import list_ports
     ports = list(list_ports.comports())
+    for p in ports:
+        if (p.vid == 0x0403):
+            return p.device
     for p in ports:
         if "MSP Application UART" in (p.description or ""):
             return p.device
@@ -342,6 +346,10 @@ def live(args):
     port = args.port or find_port()
     if not port:
         sys.exit("LaunchPad UART not found (is it plugged in?)")
+    if not args.baud:
+        from serial.tools import list_ports
+        ftdi = any(p.device == port and p.vid == 0x0403 for p in list_ports.comports())
+        args.baud = 1000000 if ftdi else 115200
     if args.reset:
         # Reload the firmware so the game starts from power-on (otherwise a scripted Enter may pause a running game)
         import subprocess
@@ -392,7 +400,7 @@ def main():
     lv.add_argument("--keys", default="")
     lv.add_argument("--port")
     lv.add_argument("--term-width", type=int, default=64, help="model a terminal this wide (>= 64): reports cells left past column 64")
-    lv.add_argument("--baud", type=int, default=115200)
+    lv.add_argument("--baud", type=int, default=0, help="default: 1000000 on an FTDI port, else 115200 (must match firmware UART_BAUD)")
     lv.add_argument("--reset", action="store_true", help="reload Debug/nes.out with DSLite first (starts from power-on)")
     lg = sub.add_parser("log")
     lg.add_argument("--file")

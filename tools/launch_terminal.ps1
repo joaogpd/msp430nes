@@ -22,8 +22,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet(9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)]
-    [int]$Baud = 115200,
+    [ValidateSet(0, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1000000, 2000000)]
+    [int]$Baud = 0,    # 0 = auto: 1000000 on an FTDI port, 115200 on the LaunchPad's own port
 
     [Parameter(Position = 1)]
     [ValidateSet("auto", "putty", "inline")]
@@ -42,6 +42,14 @@ $FontName = "Cascadia Mono PL"   # per-user install of Cascadia Code 2407.24: ha
 $LogDir  = Join-Path (Split-Path $PSScriptRoot -Parent) "capture"
 $LogPath = Join-Path $LogDir "terminal.log"   # raw terminal output for tools/capture.py
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
+
+# FTDI USB-serial module (VID 0403) wired to UCA0 (P2.0/P2.1): the 1 Mbaud link (firmware UART_BAUD, nes/link_config.h)
+function Find-FtdiPort {
+    $devices = Get-CimInstance Win32_PnPEntity -Filter "Name LIKE '%(COM%'" -ErrorAction SilentlyContinue
+    $match = $devices | Where-Object { $_.DeviceID -match 'VID_0403' } | Select-Object -First 1
+    if ($match -and ($match.Name -match '\((COM\d+)\)')) { return $Matches[1] }
+    return $null
+}
 
 function Find-MspUartPort {
     $devices = Get-CimInstance Win32_PnPEntity -Filter "Name LIKE '%(COM%'" -ErrorAction SilentlyContinue
@@ -307,11 +315,23 @@ function Start-InlineTerminal([string]$ComPort, [int]$BaudRate) {
 }
 
 if ([string]::IsNullOrWhiteSpace($Port)) {
-    $Port = Find-MspUartPort
+    $Port = Find-FtdiPort
+    if ($Port) {
+        if ($Baud -eq 0) { $Baud = 1000000 }
+        Write-Host "FTDI port $Port @ $Baud (firmware: UART_BAUD in nes/link_config.h, J101 RXD/TXD jumpers removed)." -ForegroundColor Green
+    }
+    else {
+        $Port = Find-MspUartPort
+        if ($Port -and $Baud -eq 0) {
+            $Baud = 115200
+            Write-Warning "No FTDI port: using the LaunchPad's own port at 115200. The firmware's UART_BAUD (nes/link_config.h) must be 115200 too, and the J101 RXD/TXD jumpers fitted."
+        }
+    }
 }
+if ($Baud -eq 0) { $Baud = if ($Port -and (Find-FtdiPort) -eq $Port) { 1000000 } else { 115200 } }
 
 if ([string]::IsNullOrWhiteSpace($Port)) {
-    Write-Error "Could not find 'MSP Application UART1'. Check USB connection and eZ-FET jumpers, or pass -Port COMx."
+    Write-Error "Could not find an FTDI port or 'MSP Application UART1'. Check USB connection and eZ-FET jumpers, or pass -Port COMx."
     exit 1
 }
 

@@ -46,7 +46,7 @@ This emulator runs the CPU instruction by instruction on the MSP430, keeps the P
                     │                                            │                 │
                     │       render_oct.inc diffs + encodes ◄─────┘                 │
                     └──────────────────────────────│───────────────────────────────┘
-                                                   ▼  ANSI text, 115200 baud
+                                                   ▼  ANSI text, 1 Mbaud
                                         terminal (PuTTY / Windows Terminal)
 ```
 
@@ -63,7 +63,7 @@ Three ideas carry most of the design:
 | CPU clock | 16 MHz | A real NES CPU runs about 1.79 M cycles/s, so full speed allows about 9 MSP430 cycles per 6502 cycle, or about 28 per 6502 instruction, with nothing left over for graphics. The emulator needs about 51 per instruction; it reaches 75–95% speed only because it skips the game's idle loops and keeps graphics cheap. |
 | SRAM | 8 KB (4 KB RAM + 4 KB LEA RAM) | The NES's own 2 KB RAM alone takes a quarter. Almost everything else (nametables, framebuffer, tables, buffers) lives in FRAM. |
 | FRAM | 256 KB, non-volatile, 1 wait state at 16 MHz | Fast enough to use as RAM, slower than SRAM. It keeps its contents without power, which makes save states easy. |
-| UART | 115200 baud ≈ 11.5 KB/s | At 20 pictures/s that is about 570 bytes per picture, so the output has to be heavily compressed (diffed). |
+| UART | 1 Mbaud ≈ 100 KB/s (FTDI; 115200 on the on-board port) | At 20 pictures/s that is about 570 bytes per picture, so the output has to be heavily compressed (diffed). |
 
 The measured state of play (speed, pictures per second, cycles per instruction) is recorded phase by phase in [`ROADMAP.md`](../ROADMAP.md); the README has the current headline numbers.
 
@@ -409,7 +409,7 @@ Colours are converted from NES indices to xterm 256-colour indices with [`k_nes_
 
 ### 9.4 The UART
 
-Bytes are staged in a 256-byte scratch buffer and handed to `uart_write_all`, which copies them into the 8 KB FRAM transmit ring. An interrupt drains the ring one byte at a time ([`drivers/msp430/uart.c`, `service`](../drivers/msp430/uart.c#L205)). `display_ready()` is true once the ring is empty; the frame loop uses it to decide whether to make the next picture.
+Bytes are staged in a 256-byte scratch buffer and handed to `uart_write_all`, which copies them into the 8 KB FRAM transmit ring. DMA channel 0, triggered by UCA0TXIFG, drains the ring into TXBUF with no per-byte interrupt (`dma_start` / `uart_dma_isr` in [`drivers/msp430/uart.c`](../drivers/msp430/uart.c); the ISR only runs at the end of a chunk, and a wrap-around is a second chunk). The baud and `UART_TX_DMA` are in [`nes/link_config.h`](../nes/link_config.h); 0 falls back to a TX interrupt per byte. Bytes stay counted as queued until their chunk finishes, so `uart_write` never overwrites what DMA is reading; `uart_write` copies with interrupts on (a long critical section overruns RX at 1 Mbaud). RX errors are counted (`s_rx_errors`, shown as `rxerr N` in the title) and the byte dropped. The A1-A3 ISRs are compiled out (`UART_ENABLE_A1_A3`): low FRAM is full. `display_ready()` is true once the ring is empty; the frame loop uses it to decide whether to make the next picture.
 
 ---
 

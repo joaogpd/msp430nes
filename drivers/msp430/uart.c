@@ -31,6 +31,8 @@ typedef struct
     uart_clk_t         clk;
     volatile bool      waiting;     /* main sleeps until the TX ISR moves */
     bool               running;
+    bool               dma;         /* TX through DMA channel 0 (A0 only) */
+    volatile uint16_t  dma_len;     /* bytes in the running DMA chunk, 0 = DMA idle */
 } uart_state_t;
 
 static uart_state_t s_u[UART_COUNT];
@@ -90,6 +92,9 @@ bool uart_init(uart_id_t id, const uart_config_t *cfg)
     s_u[id].rx_cb = cfg->rx_cb;
     s_u[id].clk   = cfg->clk;
     s_u[id].waiting = false;
+    s_u[id].dma     = cfg->dma_tx && id == UART_A0;
+    s_u[id].dma_len = 0u;
+    DMA0CTL &= (uint16_t)~DMAEN;
 
     UREG(id, OFS_CTLW0) = UCSWRST | ((cfg->clk == UART_CLK_ACLK) ? UCSSEL__ACLK : UCSSEL__SMCLK);
     UREG(id, OFS_BRW)   = brw;
@@ -97,6 +102,14 @@ bool uart_init(uart_id_t id, const uart_config_t *cfg)
     UREG(id, OFS_CTLW0) &= (uint16_t)~UCSWRST;  /* clears IE: set it after */
     UREG(id, OFS_IFG)   &= (uint16_t)~UCRXIFG;
     UREG(id, OFS_IE)    = cfg->rx_cb ? UCRXIE : 0u;
+    if (s_u[id].dma)
+    {
+        /* Single transfers, source +1, destination fixed (TXBUF), bytes; one
+         * transfer per UCA0TXIFG. DMAIE: the ISR hands over the next chunk. */
+        DMACTL0 = (DMACTL0 & (uint16_t)~DMA0TSEL_31) | DMA0TSEL__UCA0TXIFG;   /* UCA0TXIFG */
+        DMA0CTL = DMADT_0 | DMADSTINCR_0 | DMASRCINCR_3 | DMADSTBYTE | DMASRCBYTE | DMAIE;
+        __data20_write_long((uintptr_t)&DMA0DA, (uint32_t)(uintptr_t)(k_base[id] + OFS_TXBUF));
+    }
     s_u[id].running = true;
     return true;
 }
@@ -105,6 +118,8 @@ void uart_deinit(uart_id_t id)
 {
     if ((unsigned)id >= UART_COUNT) { return; }
     UREG(id, OFS_CTLW0) |= UCSWRST;     /* also clears UCxIE */
+    DMA0CTL &= (uint16_t)~DMAEN;
+    s_u[id].dma_len = 0u;
     s_u[id].running = false;
     s_u[id].head = s_u[id].tail = 0u;
 }
@@ -115,6 +130,36 @@ static uint16_t used(const uart_state_t *u)
     return (h >= t) ? (uint16_t)(h - t) : (uint16_t)(u->size - t + h);
 }
 
+/*
+ * DMA: start one transfer for the contiguous part of the ring between tail
+ * and head (the wrap-around becomes a second chunk, started by the DMA ISR).
+ * The bytes stay "used" (tail does not move) until the chunk is done, so
+ * uart_write cannot overwrite what the DMA is still reading. Call with
+ * interrupts off and DMA idle.
+ */
+static void dma_start(uart_state_t *u, uart_id_t id)
+{
+    uint16_t h = u->head, t = u->tail;
+    if (h == t) { u->dma_len = 0u; return; }
+    uint16_t n = (h > t) ? (uint16_t)(h - t) : (uint16_t)(u->size - t);
+    u->dma_len = n;
+    __data20_write_long((uintptr_t)&DMA0SA, (uint32_t)(uintptr_t)&u->buf[t]);
+    DMA0SZ = n;
+    /*
+     * The DMA trigger is the rising edge of UCA0TXIFG, so a flag that is
+     * already set starts nothing: wait for TXBUF to be empty (at most one
+     * byte time, only when chunks follow each other), then fire the first
+     * transfer by software. Every later byte follows the flag by itself.
+     */
+    uint16_t guard = 2000u;
+    while (!(UREG(id, OFS_IFG) & UCTXIFG) && --guard) { }
+    DMACTL0 &= (uint16_t)~DMA0TSEL_31;      /* trigger 0 = DMAREQ for the first byte */
+    DMA0CTL |= DMAEN;
+    DMA0CTL |= DMAREQ;
+    for (guard = 2000u; (DMA0SZ == n) && --guard; ) { }
+    DMACTL0 |= DMA0TSEL__UCA0TXIFG;                 /* then UCA0TXIFG */
+}
+
 uint16_t uart_write(uart_id_t id, const void *data, uint16_t len)
 {
     if ((unsigned)id >= UART_COUNT || !s_u[id].running) { return 0u; }
@@ -122,15 +167,28 @@ uint16_t uart_write(uart_id_t id, const void *data, uint16_t len)
     const uint8_t *p = (const uint8_t *)data;
     uint16_t n = 0u;
 
-    uint16_t s = hal_enter_critical();
-    while (n < len && used(u) < (uint16_t)(u->size - 1u))
+    /*
+     * Copy with interrupts ON: a whole picture is hundreds of bytes, and at
+     * 1 Mbaud a byte arrives every 160 cycles, so a long critical section
+     * overruns the receiver. Only the producer moves head, so copying into
+     * the free space first and publishing head afterwards is safe; the ISR
+     * only ever advances tail (more room, never less).
+     */
+    uint16_t room = (uint16_t)(u->size - 1u - used(u));
+    if (len > room) { len = room; }
+    uint16_t h = u->head;
+    while (n < len)
     {
-        u->buf[u->head] = p[n++];
-        uint16_t next = (uint16_t)(u->head + 1u);
-        if (next >= u->size) { next = 0u; }
-        u->head = next;
+        u->buf[h] = p[n++];
+        if (++h >= u->size) { h = 0u; }
     }
-    if (n && !(UREG(id, OFS_IE) & UCTXIE))
+    uint16_t s = hal_enter_critical();
+    u->head = h;
+    if (n && u->dma)
+    {
+        if (!u->dma_len) { dma_start(u, id); }
+    }
+    else if (n && !(UREG(id, OFS_IE) & UCTXIE))
     {
         /*
          * TX was idle. Reading UCxIV in the ISR that went idle cleared
@@ -234,9 +292,27 @@ static bool service(uart_id_t id)
     return wake;
 }
 
+#pragma vector = DMA_VECTOR
+__interrupt void uart_dma_isr(void)
+{
+    uart_state_t *u = &s_u[UART_A0];
+    if (DMAIV == DMAIV_2)
+    {
+        uint16_t t = (uint16_t)(u->tail + u->dma_len);
+        if (t >= u->size) { t = (uint16_t)(t - u->size); }
+        u->tail = t;
+        u->dma_len = 0u;
+        dma_start(u, UART_A0);
+        if (u->waiting) { __bic_SR_register_on_exit(LPM4_bits); }
+    }
+}
+
 #pragma vector = EUSCI_A0_VECTOR
 __interrupt void uart_a0_isr(void) { if (service(UART_A0)) { __bic_SR_register_on_exit(LPM4_bits); } }
 
+/* A1..A3 are unused by this project; their ISRs cost ~450 bytes of the full low FRAM.
+   Define UART_ENABLE_A1_A3 to use those instances. */
+#ifdef UART_ENABLE_A1_A3
 #pragma vector = EUSCI_A1_VECTOR
 __interrupt void uart_a1_isr(void) { if (service(UART_A1)) { __bic_SR_register_on_exit(LPM4_bits); } }
 
@@ -245,3 +321,4 @@ __interrupt void uart_a2_isr(void) { if (service(UART_A2)) { __bic_SR_register_o
 
 #pragma vector = EUSCI_A3_VECTOR
 __interrupt void uart_a3_isr(void) { if (service(UART_A3)) { __bic_SR_register_on_exit(LPM4_bits); } }
+#endif

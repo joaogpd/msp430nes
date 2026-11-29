@@ -17,13 +17,14 @@ Work in progress. Mapper 0 (NROM) games only; tested with one game so far.
 | Output | only changed cells are sent; rows are shifted with Delete/Insert Character when the playfield scrolls |
 | Input | keyboard over UART with hold timing and toggle keys; LaunchPad buttons S1 = Start, S2 = A |
 | Sound | not yet (planned, see [ROADMAP.md](ROADMAP.md)) |
-| Speed | 82–96% of real speed while walking right in 1-1 at 11–26 pictures per second (render 4–9 ms + encode 2–13 ms per picture; the UART and the picture are now the limit, not the CPU), 100% on the title screen |
+| Speed | 75–97% of real speed while walking right in 1-1 at 45–60 pictures per second over the 1 Mbaud FTDI link (render 4–7 ms + encode 2–7 ms per picture; the CPU is the limit now, not the UART), 100% on the title screen |
 
 Measured numbers, the architecture and the plan are in [ROADMAP.md](ROADMAP.md).
 
 ## Hardware
 
-- MSP-EXP430FR5994 LaunchPad, connected by USB. The on-board debugger provides both flashing and the "MSP Application UART1" COM port.
+- MSP-EXP430FR5994 LaunchPad, connected by USB. The on-board debugger provides flashing (and, at 115200, the "MSP Application UART1" COM port).
+- **For 1 Mbaud (default):** an FTDI USB-serial module (FT232R, 3.3 V, e.g. SparkFun FTDI Basic): its TXO to P2.1/UCA0RXD, its RXI to P2.0/UCA0TXD, common GND, at J101 with the RXD and TXD jumpers **removed** (the on-board COM port is then silent). Set the FTDI latency timer to 1 ms (Device Manager, the COM port, Port Settings, Advanced). To use the on-board port instead, fit the jumpers and set `UART_BAUD` to 115200 in `nes/link_config.h`.
 - That's all. A real NES controller isn't supported yet.
 
 ## Software
@@ -72,7 +73,7 @@ Use `load`, which leaves the board running. DSLite's `flash` operation leaves th
 .\play.bat
 ```
 
-`play.bat` finds the LaunchPad's COM port. **If Windows Terminal (`wt`) is installed**, it opens the **inline terminal** (PowerShell, `tools/launch_terminal.ps1`) in Windows Terminal; **otherwise it opens PuTTY**, because the classic Windows console can't draw the octant characters the picture uses. Force either with `play.bat inline` or `play.bat putty`. In Windows Terminal, select the "Cascadia Mono PL" font in the profile if the picture shows boxes. The inline terminal reads the real keyboard state about 60 times a second (only while its window has focus) and sends it to the board as pad packets, so held and simultaneous keys (run + jump, Right + A) are exact and need no auto-repeat tuning. In Windows Terminal it opens a window of exactly 64×32 cells using the profile "NES on MSP430" (written to a Windows Terminal settings fragment under `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\msp430nes`: no scrollback, no padding); there is no banner line, the title shows the key help. The encoder never relies on autowrap and never leaves cells past column 64, so a wider terminal only shows a blank margin (the firmware sets left/right margins 1-64, `ESC[?69h ESC[1;64s`, so scrolling stays inside the picture where the terminal supports them; where it does not, scrolled rows can leave a coloured stripe at the far right edge). PuTTY is still available and works as before (the firmware infers held keys from auto-repeat, see below):
+`play.bat` prefers the FTDI port (VID 0403) at 1000000 baud, else the LaunchPad's own COM port at 115200 (with a warning: the firmware's `UART_BAUD` must match). `tools/capture.py` picks the same way (`--port`, `--baud` override). **If Windows Terminal (`wt`) is installed**, it opens the **inline terminal** (PowerShell, `tools/launch_terminal.ps1`) in Windows Terminal; **otherwise it opens PuTTY**, because the classic Windows console can't draw the octant characters the picture uses. Force either with `play.bat inline` or `play.bat putty`. In Windows Terminal, select the "Cascadia Mono PL" font in the profile if the picture shows boxes. The inline terminal reads the real keyboard state about 60 times a second (only while its window has focus) and sends it to the board as pad packets, so held and simultaneous keys (run + jump, Right + A) are exact and need no auto-repeat tuning. In Windows Terminal it opens a window of exactly 64×32 cells using the profile "NES on MSP430" (written to a Windows Terminal settings fragment under `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\msp430nes`: no scrollback, no padding); there is no banner line, the title shows the key help. The encoder never relies on autowrap and never leaves cells past column 64, so a wider terminal only shows a blank margin (the firmware sets left/right margins 1-64, `ESC[?69h ESC[1;64s`, so scrolling stays inside the picture where the terminal supports them; where it does not, scrolled rows can leave a coloured stripe at the far right edge). PuTTY is still available and works as before (the firmware infers held keys from auto-repeat, see below):
 
 ```powershell
 .\play.bat putty
@@ -81,7 +82,7 @@ Use `load`, which leaves the board running. DSLite's `flash` operation leaves th
 The picture uses Unicode octants (U+1CD00..), so the terminal needs the **Cascadia Mono PL** font (Cascadia Code 2407 or newer): in Windows Terminal set it in the profile (Settings > Profiles > Appearance > Font face; a recent Windows Terminal bundles it, else install Cascadia Code per user), in classic conhost it usually isn't selectable. The PuTTY session uses that font too. With another font, set `DISPLAY_OCTANTS 0` in `nes/display.h` (half blocks). Options:
 
 ```powershell
-.\play.bat inline 115200
+.\play.bat inline 115200   # force a baud (the port is still auto-picked)
 ```
 
 `make_shortcut.bat` creates a desktop shortcut for the same command.
