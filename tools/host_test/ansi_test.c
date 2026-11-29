@@ -14,7 +14,11 @@
 #include "nes/rom_data.h"
 #include "nes/render_ansi.c"
 
-#define W 64
+#ifndef TERM_W
+#define TERM_W 64               /* terminal width: build with -DTERM_W=100 to check the encoder in a wider terminal */
+#endif
+#define W TERM_W
+#define PW 64                   /* picture width */
 #define H 30
 static uint8_t g_ch[H][W], g_fg[H][W], g_bg[H][W], g_dots[H][W];
 static int vr, vc, wrap; static uint8_t sfg = 7, sbg = 0;
@@ -106,8 +110,10 @@ int main(int argc, char **argv)
 #endif
         g_n = 0; display_present(fb, &h);
         decode(g_stream, g_n);
+        for (int r = 0; r < H; r++) for (int c = PW; c < W; c++)
+            if ((g_ch[r][c] != 0 && g_ch[r][c] != ' ') || g_dots[r][c] != 0) { if (bad++ < 5) fprintf(stderr, "JUNK past the picture f%d r%d c%d\n", f, r, c); }
 #if DISPLAY_OCTANTS
-        for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
+        for (int r = 0; r < H; r++) for (int c = 0; c < PW; c++) {
             uint8_t fg, bg, m; cell_reduce(&lf[r * 4 * 128 + c * 2], &fg, &bg, &m);
             int ok = 1;
             for (int i = 0; i < 8; i++) {
@@ -119,7 +125,7 @@ int main(int argc, char **argv)
             if (!ok && bad++ < 5) fprintf(stderr, "MISMATCH f%d r%d c%d\n", f, r, c);
         }
 #else
-        for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
+        for (int r = 0; r < H; r++) for (int c = 0; c < PW; c++) {
             uint8_t t = k_nes_to_ansi[fb[(2 * r) * 64 + c] & 63], b = k_nes_to_ansi[fb[(2 * r + 1) * 64 + c] & 63];
             int ok;
             if (r < h.hud_rows) {

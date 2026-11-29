@@ -184,6 +184,27 @@ $PadKeys = @(
 # Keys the pad packets already cover: not forwarded as bytes (ReadKey would double them)
 $GameChars = 'wasdjkWASDJK '
 
+# Windows Terminal profile "NES on MSP430": no scrollback, no padding, so the 64x30 picture fits exactly
+function Set-WtFragment {
+    $dir = Join-Path $env:LOCALAPPDATA "Microsoft\Windows Terminal\Fragments\msp430nes"
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $json = @'
+{
+  "profiles": [
+    {
+      "name": "NES on MSP430",
+      "commandline": "powershell.exe",
+      "historySize": 0,
+      "padding": "0",
+      "scrollbarState": "hidden",
+      "cursorShape": "vintage"
+    }
+  ]
+}
+'@
+    [System.IO.File]::WriteAllText((Join-Path $dir "nes.json"), $json, (New-Object System.Text.UTF8Encoding($false)))
+}
+
 function Start-InlineTerminal([string]$ComPort, [int]$BaudRate) {
     Enable-ConsoleAnsi
     Set-ConsoleMinSize
@@ -208,7 +229,8 @@ function Start-InlineTerminal([string]$ComPort, [int]$BaudRate) {
     try {
         $serial.Open()
         [Console]::Write("$([char]27)[2J$([char]27)[H")
-        Write-Host "Connected to $ComPort @ ${BaudRate} 8N1 - WASD/arrows move, J=A, K=B, Enter=Start, Space=Select, F5/F9 save/load, Ctrl+] exit" -ForegroundColor DarkGray
+        # No banner line: it would sit on a picture row. The title says it instead (the firmware replaces it every second).
+        [Console]::Write("$([char]27)]0;NES on $ComPort @ $BaudRate - WASD/arrows, J=A, K=B, Enter=Start, Space=Select, F5/F9 save/load, Ctrl+] exit$([char]7)")
 
         $buf = New-Object byte[] 4096
         $chars = New-Object char[] 4096
@@ -316,7 +338,8 @@ else {
     if ($wt -and -not $env:WT_SESSION) {
         Write-Host "Opening the inline terminal in Windows Terminal..." -ForegroundColor Green
         $ps = (Get-Process -Id $PID).Path
-        Start-Process -FilePath $wt.Source -ArgumentList "new-tab", "--title", "NES", "`"$ps`"", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Baud", $Baud, "-Mode", "inline", "-Port", $Port
+        Set-WtFragment
+        Start-Process -FilePath $wt.Source -ArgumentList "-p", "`"NES on MSP430`"", "--size", "64,32", "`"$ps`"", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Baud", $Baud, "-Mode", "inline", "-Port", $Port
     }
     else {
         Start-InlineTerminal -ComPort $Port -BaudRate $Baud

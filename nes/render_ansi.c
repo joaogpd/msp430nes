@@ -95,7 +95,7 @@ static void flush_if_needed(void)
 static void move_to(uint8_t r, uint8_t c, bool will_print)
 {
     uint8_t best = (uint8_t)(4u + digits((uint8_t)(r + 1u)) + digits((uint8_t)(c + 1u)));
-    uint8_t mode = 0u;   /* 0 CUP, 1 CUF, 2 CR, 3 CR/LF, 4 pending wrap does it */
+    uint8_t mode = 0u;   /* 0 CUP, 1 CUF, 2 CR, 3 CR/LF */
 
     if (r == s_cr)
     {
@@ -111,12 +111,9 @@ static void move_to(uint8_t r, uint8_t c, bool will_print)
     else if ((r > s_cr) && (c == 0u))
     {
         uint8_t dr = (uint8_t)(r - s_cr);
-        if ((s_cc == DISP_W) && (dr == 1u) && will_print) { best = 0u; mode = 4u; }
-        else
-        {
-            uint8_t cost = (uint8_t)(dr + ((s_cc != 0u) ? 1u : 0u));
-            if (cost < best) { best = cost; mode = 3u; }
-        }
+        /* No reliance on autowrap: the terminal may be wider than DISP_W columns */
+        uint8_t cost = (uint8_t)(dr + ((s_cc != 0u) ? 1u : 0u));
+        if (cost < best) { best = cost; mode = 3u; }
     }
 
     switch (mode)
@@ -138,6 +135,17 @@ static void move_to(uint8_t r, uint8_t c, bool will_print)
     }
     s_cr = r;
     s_cc = c;
+}
+
+/* Scroll row r right by n cells (new content enters at the left). The last n cells are deleted first,
+ * so nothing is pushed past column DISP_W when the terminal is wider than the picture. */
+static void emit_ich(uint8_t r, uint8_t n)
+{
+    move_to(r, (uint8_t)(DISP_W - n), false);
+    emit_csi_n(n, 'P');
+    emit('\r');
+    emit_csi_n(n, '@');
+    s_cc = 0u;
 }
 
 #if ANSI_256
@@ -298,7 +306,7 @@ void display_present(const uint8_t *fb, const frame_hint_t *hint)
                 }
                 else
                 {
-                    emit_csi_n(n, '@');
+                    emit_ich(r, n);
                     memmove(pw + n, pw, (size_t)(DISP_W - n) * 2u);
                     memset(pw, 0xFF, (size_t)n * 2u);
                 }

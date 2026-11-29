@@ -194,7 +194,7 @@ void display_present(const uint8_t *fb, const frame_hint_t *hint)
                 {
                     flush_if_needed();
                     move_to(r, 0u, false);
-                    emit_csi_n(n, (pl > 0) ? 'P' : '@');
+                    if (pl > 0) { emit_csi_n(n, 'P'); } else { emit_ich(r, n); }
                     po = (uint8_t)((uint8_t)(po + (uint8_t)pl) & 63u);   /* the old cells slide along; no data moves */
                     s_poff[r] = po;
                     for (c = c0; c < (uint8_t)(c0 + n); c++) { pw[(uint8_t)(c + po) & 63u] = 0xFFFFu; pm[(uint8_t)(c + po) & 63u] = 0xFFu; }
@@ -282,7 +282,7 @@ void display_present(const uint8_t *fb, const frame_hint_t *hint)
                 }
                 else
                 {
-                    emit_csi_n(n, '@');
+                    emit_ich(r, n);
                     memmove(pw + n, pw, (size_t)(DISP_W - n) * 2u);
                     memset(pw, 0xFF, (size_t)n * 2u);
                     memmove(pm + n, pm, (size_t)(DISP_W - n));

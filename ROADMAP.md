@@ -168,6 +168,8 @@ One slot in upper FRAM (0x42800, carved out of FRAM2 in the linker file, outside
 - The host harness's framebuffer was sized for the old 64x60 mode and overflowed (random crashes at -O2); fixed with `FB_SIZE`.
 - DSLite `load` wipes the slot; a BOR (`PMMCTL0 = PMMPW | PMMSWBOR`) and power-off do not (tested).
 
+Terminal width (done): the encoder must not depend on a 64-column terminal (no autowrap, ICH preceded by deleting the last n cells so nothing is pushed past column 64); `ansi.sh` and `capture.py --term-width 100` check it.
+
 ### Later
 - [ ] Cartridge types UxROM, CNROM and MMC1 (FRAM holds about 200 KB of ROM).
 - [ ] Cartridge save RAM at `$6000-$7FFF` in FRAM, which keeps saves across power cycles.

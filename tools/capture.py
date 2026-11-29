@@ -31,6 +31,7 @@ import zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "capture")
 W, H = 64, 30
+TERM_W = 64        # terminal width to model (--term-width): wider than W checks the encoder never leaves cells past the picture
 
 # PuTTY's default 16-colour palette; 16..255 are the standard xterm cube and grey ramp
 PALETTE = [
@@ -71,16 +72,17 @@ def pad_packet(mask):
 class Screen:
     """The subset of a VT terminal the firmware's encoder emits (see tools/host_test/ansi_test.c)."""
 
-    def __init__(self):
+    def __init__(self, width=None):
+        self.tw = width or TERM_W      # terminal width; the picture is the first W columns
         self.reset()
         self.titles = []
         self.warnings = 0
 
     def reset(self):
-        self.ch = [[" "] * W for _ in range(H)]
-        self.fg = [[7] * W for _ in range(H)]
-        self.bg = [[0] * W for _ in range(H)]
-        self.dots = [[0] * W for _ in range(H)]
+        self.ch = [[" "] * self.tw for _ in range(H)]
+        self.fg = [[7] * self.tw for _ in range(H)]
+        self.bg = [[0] * self.tw for _ in range(H)]
+        self.dots = [[0] * self.tw for _ in range(H)]
         self.r = self.c = 0
         self.wrap = False
         self.sfg, self.sbg = 7, 0
@@ -96,7 +98,7 @@ class Screen:
             return
         self.ch[self.r][self.c], self.fg[self.r][self.c], self.bg[self.r][self.c] = ch, self.sfg, self.sbg
         self.dots[self.r][self.c] = dots
-        if self.c == W - 1:
+        if self.c == self.tw - 1:
             self.wrap = True
         else:
             self.c += 1
@@ -106,22 +108,22 @@ class Screen:
         p0 = p[0] or 1
         if final == "H":
             self.r = min((p[0] or 1) - 1, H - 1)
-            self.c = min(((p[1] if len(p) > 1 else 0) or 1) - 1, W - 1)
+            self.c = min(((p[1] if len(p) > 1 else 0) or 1) - 1, self.tw - 1)
             self.wrap = False
         elif final == "C":
-            self.c = min(self.c + p0, W - 1)
+            self.c = min(self.c + p0, self.tw - 1)
             self.wrap = False
         elif final in "P@" and self.r < H:
             row = (self.ch[self.r], self.fg[self.r], self.bg[self.r], self.dots[self.r])
             self.wrap = False
             for arr, fill in zip(row, (" ", self.sfg, self.sbg, 0)):
                 if final == "P":
-                    arr[self.c:] = arr[self.c + p0:] + [fill] * min(p0, W - self.c)
+                    arr[self.c:] = arr[self.c + p0:] + [fill] * min(p0, self.tw - self.c)
                 else:
-                    arr[self.c:] = ([fill] * min(p0, W - self.c) + arr[self.c:])[:W - self.c]
+                    arr[self.c:] = ([fill] * min(p0, self.tw - self.c) + arr[self.c:])[:self.tw - self.c]
         elif final == "J":
             for r in range(H):
-                for c in range(W):
+                for c in range(self.tw):
                     self._blank(r, c)
         elif final == "m":
             i = 0
@@ -147,6 +149,10 @@ class Screen:
                 i += 1
         else:
             self.warnings += 1
+
+    def junk_past_picture(self):
+        """Cells beyond column W (only possible in a terminal wider than the picture) that are not blank."""
+        return sum(1 for r in range(H) for c in range(W, self.tw) if self.ch[r][c] != " " or self.dots[r][c])
 
     def feed(self, data):
         i, n = 0, len(data)
@@ -202,7 +208,7 @@ class Screen:
 
     def pixels(self):
         """64x60 grid of palette indices."""
-        px = [[0] * W for _ in range(H * 2)]
+        px = [[0] * self.tw for _ in range(H * 2)]
         for r in range(H):
             for c in range(W):
                 ch, f, b = self.ch[r][c], self.fg[r][c], self.bg[r][c]
@@ -259,6 +265,8 @@ def decode_and_report(data, label, png_name="screen.png"):
     start = data.rfind(b"\x1b[2J")
     scr = Screen()
     scr.feed(data[max(start, 0):])
+    if scr.junk_past_picture():
+        print(f"WARNING: {scr.junk_past_picture()} cells beyond column {W} are not blank (terminal width {scr.tw})")
     titles = [m.decode("utf-8", "replace") for m in re.findall(rb"\x1b\][02];([^\x07\x1b]*)", data)]
     os.makedirs(OUT, exist_ok=True)
     png = os.path.join(OUT, png_name)
@@ -374,11 +382,14 @@ def main():
     lv.add_argument("--seconds", type=float, default=6.0)
     lv.add_argument("--keys", default="")
     lv.add_argument("--port")
+    lv.add_argument("--term-width", type=int, default=64, help="model a terminal this wide (>= 64): reports cells left past column 64")
     lv.add_argument("--baud", type=int, default=115200)
     lv.add_argument("--reset", action="store_true", help="reload Debug/nes.out with DSLite first (starts from power-on)")
     lg = sub.add_parser("log")
     lg.add_argument("--file")
     args = ap.parse_args()
+    global TERM_W
+    TERM_W = max(64, getattr(args, "term_width", 64))
     live(args) if args.mode == "live" else from_log(args)
 
 

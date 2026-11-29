@@ -72,7 +72,7 @@ Use `load`, which leaves the board running. DSLite's `flash` operation leaves th
 .\play.bat
 ```
 
-`play.bat` finds the LaunchPad's COM port. **If Windows Terminal (`wt`) is installed**, it opens the **inline terminal** (PowerShell, `tools/launch_terminal.ps1`) in Windows Terminal; **otherwise it opens PuTTY**, because the classic Windows console can't draw the octant characters the picture uses. Force either with `play.bat inline` or `play.bat putty`. In Windows Terminal, select the "Cascadia Mono PL" font in the profile if the picture shows boxes. The inline terminal reads the real keyboard state about 60 times a second (only while its window has focus) and sends it to the board as pad packets, so held and simultaneous keys (run + jump, Right + A) are exact and need no auto-repeat tuning. PuTTY is still available and works as before (the firmware infers held keys from auto-repeat, see below):
+`play.bat` finds the LaunchPad's COM port. **If Windows Terminal (`wt`) is installed**, it opens the **inline terminal** (PowerShell, `tools/launch_terminal.ps1`) in Windows Terminal; **otherwise it opens PuTTY**, because the classic Windows console can't draw the octant characters the picture uses. Force either with `play.bat inline` or `play.bat putty`. In Windows Terminal, select the "Cascadia Mono PL" font in the profile if the picture shows boxes. The inline terminal reads the real keyboard state about 60 times a second (only while its window has focus) and sends it to the board as pad packets, so held and simultaneous keys (run + jump, Right + A) are exact and need no auto-repeat tuning. In Windows Terminal it opens a window of exactly 64×32 cells using the profile "NES on MSP430" (written to a Windows Terminal settings fragment under `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\msp430nes`: no scrollback, no padding); there is no banner line, the title shows the key help. The encoder never relies on autowrap and never leaves cells past column 64, so a wider terminal only shows a blank margin (rows scrolled right can leave a coloured stripe at the far right edge). PuTTY is still available and works as before (the firmware infers held keys from auto-repeat, see below):
 
 ```powershell
 .\play.bat putty
@@ -138,7 +138,7 @@ python tools/capture.py live --reset --seconds 12 --keys "wait:3,tap:enter,wait:
 `tools/host_test/` builds the emulator core with gcc and runs it on the PC (needs `nes/rom_data.h`):
 
 - `run.sh [frames]` compares per-frame hashes of the framebuffer, RAM and nametables between CPU core variants.
-- `ansi.sh` decodes the terminal output back into a cell grid and checks it against the framebuffer on every frame.
+- `ansi.sh` decodes the terminal output back into a cell grid and checks it against the framebuffer on every frame, in a 64-column and a 100-column terminal (nothing may be left past column 64).
 - `input_test.c` checks the keyboard hold and release timing.
 - Save states: `gcc -O2 -w -DNEW -Istub -I../.. -I. harness.c ppu_host.c -o h_SS.exe`, then `SAVE_AT=300 LOAD_AT=500 ./h_SS.exe 700` saves after frame 300, loads after frame 500 and replays; compare the per-frame lines of both passes (picture hash with the ring offset undone, RAM hash and a hash of all saved state): they must be identical. `CORRUPT=1` flips a payload byte (the load must be refused).
 
