@@ -39,6 +39,19 @@ int main(void)
     /* arrows ESC [ C */
     kbd_rx(0x1B, t + MS(13000)); kbd_rx('[', t + MS(13000)); kbd_rx('C', t + MS(13000));
     CHK(kbd_poll(t + MS(13001)) == NES_BTN_RIGHT, "arrow right");
+    /* pad packet: 0x1E, 0x40|lo, 0x50|hi; authoritative while fresh, heuristics resume after */
+    {
+        uint32_t u = t + MS(20000);
+        kbd_rx(0x1E, u); kbd_rx(0x40 | 0x1, u); kbd_rx(0x50 | 0x8, u);       /* A + Right */
+        CHK(kbd_poll(u + MS(10)) == (NES_BTN_A | NES_BTN_RIGHT), "packet A+Right");
+        kbd_rx('a', u + MS(20));                                              /* key bytes ignored while packets rule */
+        CHK(kbd_poll(u + MS(100)) == (NES_BTN_A | NES_BTN_RIGHT), "packet authoritative");
+        kbd_rx(0x1E, u + MS(100)); kbd_rx(0x40, u + MS(100)); kbd_rx(0x50, u + MS(100));
+        CHK(kbd_poll(u + MS(110)) == 0, "packet release");
+        CHK(kbd_poll(u + MS(600)) == 0, "heuristics resume, nothing held");
+        kbd_rx('d', u + MS(700));
+        CHK(kbd_poll(u + MS(701)) == NES_BTN_RIGHT, "key works after packets stop");
+    }
     printf(fails ? "input_test FAILED\n" : "input_test OK\n");
     return fails != 0;
 }

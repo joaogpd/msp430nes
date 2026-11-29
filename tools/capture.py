@@ -15,6 +15,7 @@ Key script: comma-separated steps run in order:
   wait:S        pause S seconds
   tap:K         send key K once
   snap:NAME     write capture/NAME.png, decoded from what has been received so far
+  pad:B+B:S     hold pad buttons (A B SELECT START U D L R, joined by +) for S seconds as exact key state
   hold:K:S      send K every 30 ms for S seconds (the firmware treats repeats as held)
 Keys: a single character (d, j, k, ...), or enter, space, up, down, left, right, ctrl-l, ctrl-r.
 """
@@ -57,6 +58,14 @@ OCT = _octant_table()
 KEYS = {"enter": b"\r", "space": b" ", "up": b"\x1b[A", "down": b"\x1b[B", "right": b"\x1b[C", "left": b"\x1b[D",
         "ctrl-l": b"\x0c", "ctrl-r": b"\x12",
         "f5": b"\x1b[15~", "f9": b"\x1b[20~", "ctrl-t": b"\x14", "ctrl-y": b"\x19"}
+
+
+PAD_BITS = {"A": 1, "B": 2, "SELECT": 4, "START": 8, "U": 16, "UP": 16, "D": 32, "DOWN": 32,
+            "L": 64, "LEFT": 64, "R": 128, "RIGHT": 128}
+
+
+def pad_packet(mask):
+    return bytes([0x1E, 0x40 | (mask & 15), 0x50 | (mask >> 4)])
 
 
 class Screen:
@@ -288,6 +297,16 @@ def run_script(ser, script, stop, data=None, marks=None):
         if kind == "snap":      # remember how much has been received: capture/<name>.png is decoded from it
             if marks is not None:
                 marks[parts[1]] = len(data)
+            continue
+        if kind == "pad":       # pad:R+A:2 = hold Right+A for 2 s as real key state (packets, see nes/input.h)
+            m = 0
+            for name in parts[1].upper().split("+"):
+                m |= PAD_BITS.get(name, 0)
+            end = time.time() + float(parts[2])
+            while time.time() < end and not stop.is_set():
+                ser.write(pad_packet(m))
+                time.sleep(0.03)
+            ser.write(pad_packet(0))
             continue
         key = KEYS.get(parts[1].lower(), parts[1].encode())
         if kind == "tap":

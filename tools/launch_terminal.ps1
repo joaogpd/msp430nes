@@ -9,7 +9,11 @@
       * The picture is 64 x 30 character cells, so PuTTY is started from a saved session
         ("MSP430 NES") with a 64x32 window and UTF-8 translation, and the inline console
         is enlarged to at least 32 rows when possible.
-    Controls (sent as raw keys): W/A/S/D = D-pad, J = A, K = B, Enter = Start, Space = Select.
+    Controls: W/A/S/D or arrows = D-pad, J = A, K = B, Enter = Start, Space = Select.
+    The inline terminal reads the real key state (GetAsyncKeyState, only while its window has focus)
+    and sends pad packets (0x1E, 0x40|low nibble, 0x50|high nibble of the NES button mask) on every
+    change and about every 100 ms, so held and simultaneous keys are exact. PuTTY can only send
+    key-press bytes, which the firmware turns into holds with timing heuristics.
 .EXAMPLE
     .\tools\launch_terminal.ps1
     .\tools\launch_terminal.ps1 -Mode inline
@@ -143,6 +147,43 @@ function Set-ConsoleMinSize {
     } catch { }
 }
 
+function Add-KeyState {
+    $sig = @"
+using System;
+using System.Runtime.InteropServices;
+public static class KeyState {
+    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+}
+"@
+    Add-Type -TypeDefinition $sig -ErrorAction SilentlyContinue | Out-Null
+}
+
+# PIDs of this process and its ancestors: the foreground window belongs to one of them when our
+# console (conhost, or the Windows Terminal host) has focus.
+function Get-AncestorPids {
+    $set = New-Object 'System.Collections.Generic.HashSet[uint32]'
+    $id = [uint32]$PID
+    for ($i = 0; $i -lt 6 -and $id -gt 0; $i++) {
+        [void]$set.Add($id)
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue
+        if (-not $proc) { break }
+        $id = [uint32]$proc.ParentProcessId
+    }
+    return ,$set
+}
+
+# NES_BTN_*: A 1, B 2, Select 4, Start 8, Up 16, Down 32, Left 64, Right 128
+$PadKeys = @(
+    @(0x4A, 1), @(0x4B, 2), @(0x20, 4), @(0x0D, 8),
+    @(0x57, 16), @(0x26, 16), @(0x53, 32), @(0x28, 32),
+    @(0x41, 64), @(0x25, 64), @(0x44, 128), @(0x27, 128)
+)
+# Keys the pad packets already cover: not forwarded as bytes (ReadKey would double them)
+$GameChars = 'wasdjkWASDJK '
+
 function Start-InlineTerminal([string]$ComPort, [int]$BaudRate) {
     Enable-ConsoleAnsi
     Set-ConsoleMinSize
@@ -155,13 +196,19 @@ function Start-InlineTerminal([string]$ComPort, [int]$BaudRate) {
     $serial.WriteTimeout = 500
     $serial.ReadBufferSize = 65536
 
+    Add-KeyState
+    $ancestors = Get-AncestorPids
+    $conWnd = [KeyState]::GetConsoleWindow()
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $lastPoll = 0; $lastSend = -1000; $lastMask = -1
+
     $prevTreatCtrlC = [Console]::TreatControlCAsInput
     [Console]::TreatControlCAsInput = $true
 
     try {
         $serial.Open()
         [Console]::Write("$([char]27)[2J$([char]27)[H")
-        Write-Host "Connected to $ComPort @ ${BaudRate} 8N1 - WASD move, J=A, K=B, Enter=Start, Space=Select, Ctrl+] exit" -ForegroundColor DarkGray
+        Write-Host "Connected to $ComPort @ ${BaudRate} 8N1 - WASD/arrows move, J=A, K=B, Enter=Start, Space=Select, F5/F9 save/load, Ctrl+] exit" -ForegroundColor DarkGray
 
         $buf = New-Object byte[] 4096
         $chars = New-Object char[] 4096
@@ -181,6 +228,25 @@ function Start-InlineTerminal([string]$ComPort, [int]$BaudRate) {
             }
             $stdout.Flush()
 
+            # Real key state, about 60 Hz, only while this console has focus
+            $nowMs = $sw.ElapsedMilliseconds
+            if ($nowMs - $lastPoll -ge 16) {
+                $lastPoll = $nowMs
+                $mask = 0
+                $fg = [KeyState]::GetForegroundWindow()
+                [uint32]$fgPid = 0
+                [void][KeyState]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+                if ($fg -eq $conWnd -or $ancestors.Contains($fgPid)) {
+                    foreach ($pk in $PadKeys) {
+                        if (([KeyState]::GetAsyncKeyState($pk[0]) -band 0x8000) -ne 0) { $mask = $mask -bor $pk[1] }
+                    }
+                }
+                if ($mask -ne $lastMask -or ($nowMs - $lastSend) -ge 100) {
+                    $serial.Write([byte[]]@(0x1E, (0x40 -bor ($mask -band 15)), (0x50 -bor ($mask -shr 4))), 0, 3)
+                    $lastMask = $mask; $lastSend = $nowMs
+                }
+            }
+
             while ([Console]::KeyAvailable) {
                 $key = [Console]::ReadKey($true)
                 # Ctrl+] (0x1D) exits cleanly
@@ -188,20 +254,20 @@ function Start-InlineTerminal([string]$ComPort, [int]$BaudRate) {
                     return
                 }
 
+                if ($key.KeyChar -ne [char]0 -and $GameChars.IndexOf($key.KeyChar) -ge 0) { continue }
+                if ($key.KeyChar -eq [char]13) { continue }    # Enter = Start, from the key state
                 if ($key.KeyChar -ne [char]0) {
                     $b = [byte]([int]$key.KeyChar -band 0xFF)
                     $serial.Write([byte[]]@($b), 0, 1)
                 }
                 else {
-                    # Arrow keys -> WASD so they work as the D-pad too
-                    $alias = switch ($key.Key) {
-                        'UpArrow'    { [byte][char]'w' }
-                        'DownArrow'  { [byte][char]'s' }
-                        'RightArrow' { [byte][char]'d' }
-                        'LeftArrow'  { [byte][char]'a' }
-                        default      { $null }
+                    # F5 / F9: save / load state (arrows are in the key state)
+                    $seq = switch ($key.Key) {
+                        'F5' { [byte[]]@(0x1B, 0x5B, 0x31, 0x35, 0x7E) }
+                        'F9' { [byte[]]@(0x1B, 0x5B, 0x32, 0x30, 0x7E) }
+                        default { $null }
                     }
-                    if ($null -ne $alias) { $serial.Write([byte[]]@($alias), 0, 1) }
+                    if ($null -ne $seq) { $serial.Write($seq, 0, $seq.Length) }
                 }
             }
 
@@ -229,7 +295,7 @@ if ([string]::IsNullOrWhiteSpace($Port)) {
 
 $puttyPath = Find-PuttyExe
 if ($Mode -eq "auto") {
-    $Mode = if ($puttyPath) { "putty" } else { "inline" }
+    $Mode = "inline"      # exact held / simultaneous keys; "putty" is still available
 }
 
 if ($Mode -eq "putty") {
@@ -242,5 +308,14 @@ if ($Mode -eq "putty") {
     Start-Process -FilePath $puttyPath -ArgumentList "-load", "`"$PuttySessionName`""
 }
 else {
-    Start-InlineTerminal -ComPort $Port -BaudRate $Baud
+    # Windows Terminal (if installed) draws the octants with its own Cascadia; classic conhost often can't
+    $wt = Get-Command wt -ErrorAction SilentlyContinue
+    if ($wt -and -not $env:WT_SESSION) {
+        Write-Host "Opening the inline terminal in Windows Terminal..." -ForegroundColor Green
+        $ps = (Get-Process -Id $PID).Path
+        Start-Process -FilePath $wt.Source -ArgumentList "new-tab", "--title", "NES", "`"$ps`"", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Baud", $Baud, "-Mode", "inline", "-Port", $Port
+    }
+    else {
+        Start-InlineTerminal -ComPort $Port -BaudRate $Baud
+    }
 }

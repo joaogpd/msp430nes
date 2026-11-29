@@ -13,6 +13,10 @@
  * Keys: WASD/arrows = D-pad, J = A, K = B, Enter = Start, Space = Select,
  *       L = run lock (toggle B held), Q / E = latch Left / Right held,
  *       X = release the direction latch. Opposite directions release each other.
+ * Pad packets (inline terminal, real key state): 0x1E, 0x40|low nibble, 0x50|high nibble of the
+ * NES_BTN_* mask, sent on every change and about every 100 ms. While one arrived less than
+ * PAD_PKT_MS ago it is authoritative: the hold heuristics and latches are bypassed. When packets
+ * stop (PuTTY) the heuristics above apply unchanged.
  * Save state: F5 = save (ESC [ 1 5 ~), F9 = load (ESC [ 2 0 ~); main.c adds
  * Ctrl+T / Ctrl+Y as fallbacks. kbd_rx only raises s_kbd_cmd, main acts on it.
  */
@@ -41,6 +45,8 @@
 #define KBD_GRACE_CYC       (KBD_GRACE_MS * INPUT_CYC_PER_MS)
 #define KBD_GRACE_A_CYC     (KBD_GRACE_A_MS * INPUT_CYC_PER_MS)
 #define KBD_REPEAT_CYC      (KBD_REPEAT_MS * INPUT_CYC_PER_MS)
+#define PAD_PKT_MS          250ul   /* a pad packet stays authoritative this long */
+#define PAD_PKT_CYC         (PAD_PKT_MS * INPUT_CYC_PER_MS)
 #define KBD_TOGGLE_MIN_CYC  (KBD_TOGGLE_MIN_MS * INPUT_CYC_PER_MS)
 
 typedef struct { uint8_t (*poll)(void); } input_ops_t;   /* returns NES_BTN_* mask */
@@ -57,6 +63,10 @@ static uint8_t  s_kbd_held;                     /* timed buttons */
 static uint8_t  s_kbd_latch;                    /* run lock / direction latch */
 static uint8_t  s_kbd_esc;                      /* 0 none, 1 saw ESC, 2 saw ESC [, 3 inside ESC [ n.. */
 static uint8_t  s_kbd_num;                      /* number of an ESC [ n ~ sequence */
+static uint8_t s_pad_st;                       /* pad packet decoder: 0 idle, 1 saw 0x1E, 2 saw low nibble */
+static uint8_t s_pad_lo;
+static volatile uint8_t  s_pad_bits;            /* last packet (ISR) */
+static volatile uint32_t s_pad_t;               /* its time; 0 = none yet */
 enum { KCMD_SAVE = 1, KCMD_LOAD = 2 };
 static volatile uint8_t s_kbd_cmd;              /* pending KCMD_*, taken by main once per frame */
 
@@ -84,6 +94,16 @@ static int8_t kbd_slot(uint8_t b)
 static void kbd_rx(uint8_t b, uint32_t now)
 {
     int8_t slot;
+    if (b == 0x1Eu) { s_pad_st = 1u; return; }
+    if (s_pad_st == 1u && (b & 0xF0u) == 0x40u) { s_pad_lo = (uint8_t)(b & 0x0Fu); s_pad_st = 2u; return; }
+    if (s_pad_st == 2u && (b & 0xF0u) == 0x50u)
+    {
+        s_pad_bits = (uint8_t)(s_pad_lo | ((b & 0x0Fu) << 4));
+        s_pad_t    = now | 1u;                  /* never 0 */
+        s_pad_st   = 0u;
+        return;
+    }
+    s_pad_st = 0u;
     if (s_kbd_esc == 0u && b == 0x1Bu) { s_kbd_esc = 1u; return; }
     if (s_kbd_esc == 1u)
     {
@@ -140,7 +160,11 @@ static uint8_t kbd_poll(uint32_t now)
     uint8_t  i;
     uint8_t  ev[KS_COUNT];
     uint32_t t[KS_COUNT];
+    uint32_t pt;
+    uint8_t  pb;
     uint16_t sr = INPUT_LOCK();
+    pt = s_pad_t;
+    pb = s_pad_bits;
     for (i = 0u; i < KS_COUNT; i++)
     {
         uint8_t n = s_kbd_n[i];
@@ -149,6 +173,12 @@ static uint8_t kbd_poll(uint32_t now)
         t[i] = s_kbd_t[i];
     }
     INPUT_UNLOCK(sr);
+
+    if (pt != 0u && (int32_t)(now - pt) < (int32_t)PAD_PKT_CYC)
+    {
+        s_kbd_held = 0u; s_kbd_latch = 0u;       /* heuristic state restarts clean if packets stop */
+        return pb;
+    }
 
     for (i = 0u; i < 8u; i++)
     {

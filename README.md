@@ -72,19 +72,21 @@ Use `load`, which leaves the board running. DSLite's `flash` operation leaves th
 .\play.bat
 ```
 
-`play.bat` finds the LaunchPad's COM port and opens PuTTY with a 64×32, UTF-8 session at 115200 baud. The session uses the **Cascadia Mono PL** font (Cascadia Code 2407 or newer, installed per user), because the picture uses Unicode octants (U+1CD00..), which Courier New, Consolas and older Cascadia versions don't have. With another font, set `DISPLAY_OCTANTS 0` in `nes/display.h` (half blocks). It falls back to a built-in PowerShell terminal if PuTTY isn't installed. Options:
+`play.bat` finds the LaunchPad's COM port and opens the **inline terminal** (PowerShell, `tools/launch_terminal.ps1`; in Windows Terminal if `wt` is installed, otherwise the console you ran it from). The inline terminal reads the real keyboard state about 60 times a second (only while its window has focus) and sends it to the board as pad packets, so held and simultaneous keys (run + jump, Right + A) are exact and need no auto-repeat tuning. PuTTY is still available and works as before (the firmware infers held keys from auto-repeat, see below):
 
 ```powershell
-.\play.bat inline
+.\play.bat putty
 ```
 
+The picture uses Unicode octants (U+1CD00..), so the terminal needs the **Cascadia Mono PL** font (Cascadia Code 2407 or newer): in Windows Terminal set it in the profile (Settings > Profiles > Appearance > Font face; a recent Windows Terminal bundles it, else install Cascadia Code per user), in classic conhost it usually isn't selectable. The PuTTY session uses that font too. With another font, set `DISPLAY_OCTANTS 0` in `nes/display.h` (half blocks). Options:
+
 ```powershell
-.\play.bat putty 115200
+.\play.bat inline 115200
 ```
 
 `make_shortcut.bat` creates a desktop shortcut for the same command.
 
-**Before playing,** set Windows' keyboard repeat delay to its shortest and repeat rate to its fastest (Control Panel → Keyboard). A terminal only sends key presses, never releases, so the firmware infers held keys from auto-repeat.
+**With PuTTY,** set Windows' keyboard repeat delay to its shortest and repeat rate to its fastest (Control Panel → Keyboard). A terminal only sends key presses, never releases, so the firmware infers held keys from auto-repeat. (The inline terminal does not have this limit: it sends pad packets `0x1E, 0x40|low nibble, 0x50|high nibble` of the NES button mask on every change and about every 100 ms; while one is less than 250 ms old, the firmware uses it as the buttons and ignores the key heuristics, and when packets stop it falls back to them. `capture.py` can send them: `pad:R+A:2` holds Right and A for 2 s.)
 
 | Key | NES |
 |---|---|
