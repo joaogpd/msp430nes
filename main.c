@@ -28,7 +28,9 @@ int _system_pre_init(void)
 #define FRAME_CYCLES    29780u
 #define VBLANK_CYCLES   2273u
 #define SPRITE0_CYCLES  3500u           /* CPU cycles from frame top to the HUD sprite 0 hit */
-#define MIN_RENDER_GAP  1u              /* render at most every 2nd frame (picture ~15-20 ms: render 6-8 ms, encode 9-14 ms) */
+#define MIN_RENDER_GAP  1u              /* frames to wait after a picture before the next one */
+#define MAX_RENDER_GAP  2u              /* never skip more than this many frames: at least 30 pictures/s */
+#define MAX_CATCHUP_FRAMES 3u           /* debt in frames before the pacing gives up catching up */
 #define FRAME_MCLK      (MCLK_HZ / 60u)  /* 60 Hz pacing */
 #define MCLK_HZ         16000000ul
 #define STATS_PERIOD    MCLK_HZ          /* window title update, in MCLK cycles (~1 s) */
@@ -127,7 +129,10 @@ static void stats_report(uint32_t elapsed, uint16_t frames, uint16_t rendered,
     pos = put_dec(pos, (rendered != 0u) ? (rend_cyc / rendered / (MCLK_HZ / 1000u)) : 0u);
     pos = put_str(pos, "+");
     pos = put_dec(pos, (rendered != 0u) ? (pres_cyc / rendered / (MCLK_HZ / 1000u)) : 0u);
-    pos = put_str(pos, "ms");
+    pos = put_str(pos, "ms e");
+    pos = put_dec(pos, (frames != 0u) ? (emu_cyc / frames / (MCLK_HZ / 10000u)) : 0u);   /* emulation ms per frame x10 */
+    pos = put_str(pos, " o");
+    pos = put_dec(pos, (frames != 0u) ? ((elapsed - emu_cyc - rend_cyc - pres_cyc) / frames / (MCLK_HZ / 10000u)) : 0u);   /* rest of the loop ms per frame x10 */
     if (s_rx_errors != 0u) { pos = put_str(pos, " rxerr "); pos = put_dec(pos, s_rx_errors); }
 #ifdef PPU_PROF
     extern uint32_t disp_prof_red;
@@ -295,6 +300,7 @@ int main(void)
     uint32_t st_pcyc   = 0u;
 
     uint8_t  gap      = 0u;
+    uint32_t pic_est  = 0u;     /* smoothed cost of one picture (render + encode), MCLK cycles */
     uint32_t deadline = timer_cyc_now();
     uint8_t  both_held = 0u;
     for (;;)
@@ -365,11 +371,20 @@ int main(void)
         /* Render only when the previous frame has drained from the UART: a
          * busy link drops the frame (and its render cost) instead of
          * stalling the emulation. */
-        if (gap < MIN_RENDER_GAP) { gap++; }
-        if ((gap >= MIN_RENDER_GAP) && display_ready())
+        if (gap < MAX_RENDER_GAP) { gap++; }
+        /* Adaptive: a picture is taken when it fits in the time left before the
+         * next frame boundary (the emulation is ahead of real time), or when
+         * MAX_RENDER_GAP frames have passed since the last one. */
+        bool want = (gap >= MAX_RENDER_GAP);
+        if (!want && (gap >= MIN_RENDER_GAP))
+        {
+            want = ((int32_t)(deadline + FRAME_MCLK - timer_cyc_now()) > (int32_t)(pic_est + (pic_est >> 2)));
+        }
+        if (want && display_ready())
         {
             gap = 0u;
             uint32_t t_r = timer_cyc_now();
+            uint32_t t_r0 = t_r;
             board_led1_toggle();
             ppu_render_frame(s_fb);
             st_rcyc += timer_cyc_now() - t_r;
@@ -383,12 +398,15 @@ int main(void)
                 display_init();
             }
             display_present(s_fb, &hint);
-            st_pcyc +=timer_cyc_now() - t_r;
+            uint32_t t_e = timer_cyc_now();
+            st_pcyc += t_e - t_r;
             st_rend++;
+            pic_est = (pic_est * 3u + (t_e - t_r0)) >> 2;
         }
 
-        /* 60 Hz pacing: wait for the frame boundary if we are early; if late,
-         * restart the schedule rather than trying to catch up. */
+        /* 60 Hz pacing: wait for the frame boundary if we are early; if late, keep the
+         * deadline (a picture frame is long, the frames after it are short) up to
+         * MAX_CATCHUP_FRAMES of debt, then restart the schedule. */
         deadline += FRAME_MCLK;
         uint32_t now = timer_cyc_now();
         if ((int32_t)(deadline - now) > 0)
@@ -396,10 +414,11 @@ int main(void)
             while ((int32_t)(deadline - timer_cyc_now()) > 0) { }
             now = timer_cyc_now();
         }
-        else
+        else if ((int32_t)(now - deadline) > (int32_t)(MAX_CATCHUP_FRAMES * FRAME_MCLK))
         {
-            deadline = now;
+            deadline = now;     /* hopelessly late (save state, reset): restart the schedule */
         }
+        /* else: a little late, keep the deadline so the next (cheaper) frames catch up */
 
         /* Stats title only when the UART is idle; otherwise retry next frame */
         if (((now - st_t0) >= STATS_PERIOD) && display_ready())

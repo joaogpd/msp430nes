@@ -151,6 +151,7 @@ Do these first, in this order:
 - [x] `MIN_RENDER_GAP` 2 -> 1: pictures/s 25-28 -> 45-60, speed 75-97% (now CPU-bound: render 5 + encode 3-7 ms).
 - [x] 2 Mbaud tried (N=8): hundreds of RX errors, and no speed gain (CPU-bound). Stay at 1 Mbaud.
 - [x] FTDI latency timer 1 ms: set by hand in Device Manager.
+- [x] **Pacing and adaptive picture rate (2026-11-29).** Measured first: emulation 5.9-7.5 ms per frame (28 cyc/op), a picture 10-17 ms (render 5-8 + encode 3-10), so presenting every frame is 16-24 ms > 16.7 ms. The real loss was the pacing: a late frame reset the deadline (`deadline = now`), so the time saved by the frames without a picture was burnt in the busy wait (`o` = 4-6 ms per frame while the game ran at 80%). Now a late frame keeps its deadline (up to 3 frames of debt, then restart), and a picture is taken when it fits in the slack (`pic_est`, 1.25x margin) or after at most 2 frames (`MAX_RENDER_GAP`). Result running right in 1-1 (capture.py): 94-100% speed (was 75-97%) at 28-36 p/s (was 45-60), 28 cyc/op; title screen 100%. Title adds `e<ms*10>` and `o<ms*10>`. Host run.sh/ansi.sh unchanged and exact (main.c only).
 - [ ] Optional at high baud: 256-colour palette, or 128 columns wide.
 
 ### Phase 6.5: sound (software mixer through PWM)

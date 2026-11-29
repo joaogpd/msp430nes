@@ -102,7 +102,7 @@ The NES draws 60 frames a second. Each frame is about 29,780 CPU cycles: about 2
 
 After each frame, a picture is made only if two conditions hold ([lines 272–292](../main.c#L272)):
 
-- at least `MIN_RENDER_GAP` frames (2) have passed since the last one, and
+- the picture is wanted: `MAX_RENDER_GAP` (2) frames have passed since the last one, or at least `MIN_RENDER_GAP` (1) have and the time left before the next frame boundary exceeds 1.25x the smoothed cost of a picture (`pic_est`, render + encode), i.e. the emulation is ahead of real time; and
 - the UART has finished sending the previous picture (`display_ready()`).
 
 If the UART is still busy, this frame's picture is skipped, along with its rendering cost. That is the main defence against the slow link: the game keeps its speed and the picture rate drops instead.
@@ -111,8 +111,8 @@ A picture is two calls: `ppu_render_frame(s_fb)` turns PPU state into the frameb
 
 ### Pacing and stats
 
-- **60 Hz pacing** ([lines 294–306](../main.c#L294)): if a frame finishes early, the loop waits for the next 1/60 s boundary; if it is late, it restarts the schedule instead of trying to catch up.
-- **Stats** ([`stats_report`](../main.c#L102)): about once a second, the window title is set with an OSC escape sequence (`ESC ] 0 ; text BEL`). It shows fps, % of real speed, bytes per picture, MSP430 cycles per 6502 instruction, % of time skipped as idle, pictures per second, and render + encode time.
+- **60 Hz pacing** ([lines 294–306](../main.c#L294)): if a frame finishes early, the loop waits for the next 1/60 s boundary; if it is late, the deadline is kept, so the shorter frames after a picture frame catch up (up to `MAX_CATCHUP_FRAMES` (3) frames of debt, then the schedule restarts). The old restart-on-any-lateness rule threw away the time saved by non-picture frames and cost about 15% of the speed.
+- **Stats** ([`stats_report`](../main.c#L102)): about once a second, the window title is set with an OSC escape sequence (`ESC ] 0 ; text BEL`). It shows fps, % of real speed, bytes per picture, MSP430 cycles per 6502 instruction, % of time skipped as idle, pictures per second, render + encode time, `e` (emulation ms per frame x10) and `o` (rest of the loop, mostly the pacing wait, ms x10).
 - **Control keys** ([`on_uart_rx`](../main.c#L47), runs in the UART interrupt): Ctrl+L repaint, Ctrl+R reset, Ctrl+T/Ctrl+Y save/load. They only set flags; the loop acts on them at a frame boundary ([lines 208–234](../main.c#L208)), where the machine is in a consistent state.
 
 ### Boot details worth knowing

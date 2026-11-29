@@ -17,7 +17,7 @@ Work in progress. Mapper 0 (NROM) games only; tested with one game so far.
 | Output | only changed cells are sent; rows are shifted with Delete/Insert Character when the playfield scrolls |
 | Input | keyboard over UART with hold timing and toggle keys; LaunchPad buttons S1 = Start, S2 = A |
 | Sound | not yet (planned, see [ROADMAP.md](ROADMAP.md)) |
-| Speed | 75–97% of real speed while walking right in 1-1 at 45–60 pictures per second over the 1 Mbaud FTDI link (render 4–7 ms + encode 2–7 ms per picture; the CPU is the limit now, not the UART), 100% on the title screen |
+| Speed | 94–100% of real speed while running right in 1-1 (a few seconds at 85% at the level start), 28–36 pictures per second over the 1 Mbaud FTDI link (adaptive picture rate: a picture is taken when it fits in the time left before the next frame, at least every 2nd frame); 100% on the title screen |
 
 Measured numbers, the architecture and the plan are in [ROADMAP.md](ROADMAP.md).
 
@@ -111,10 +111,10 @@ Opposite directions release each other. Windows only auto-repeats the last key p
 About once a second, the firmware sets the PuTTY window title to:
 
 ```
-NES <fps> <speed%> <bytes>B/f <cycles>cyc/op <idle>%idle <pictures>p/s <render>+<present>ms
+NES <fps> <speed%> <bytes>B/f <cycles>cyc/op <idle>%idle <pictures>p/s <render>+<present>ms e<emu> o<other>
 ```
 
-These are emulated frames per second, the speed as a percentage of a real NES's 60 fps, UART bytes per drawn picture, MSP430 cycles per 6502 instruction, the share of emulated cycles skipped as idle loops, pictures per second, and the time to draw and to encode one picture.
+These are emulated frames per second, the speed as a percentage of a real NES's 60 fps, UART bytes per drawn picture, MSP430 cycles per 6502 instruction, the share of emulated cycles skipped as idle loops, pictures per second, and the time to draw and to encode one picture. `e` is the emulation time per frame and `o` the rest of the loop (mostly the pacing wait), both in tenths of a millisecond.
 
 ## Capturing output
 
