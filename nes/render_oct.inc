@@ -131,7 +131,8 @@ void display_init(void)
     memset(s_prev, 0xFF, sizeof(s_prev));
     memset(s_prev_m, 0xFF, sizeof(s_prev_m));
     memset(s_poff, 0, sizeof(s_poff));
-    const char *init = "\x1b[0m\x1b[2J\x1b[H\x1b[?25l";
+    /* margins 1-64 (DECLRMM + DECSLRM): a wider terminal's DCH/ICH then stay inside the picture; PuTTY ignores both */
+    const char *init = "\x1b[0m\x1b[?69h\x1b[1;64s\x1b[2J\x1b[H\x1b[?25l";
     uart_write_all(UART_A0, init, (uint16_t)strlen(init));
     s_cur_fg = 0xFFu; s_cur_bg = 0xFFu;
     s_cr = 0u; s_cc = 0u;

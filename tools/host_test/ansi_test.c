@@ -21,6 +21,7 @@
 #define PW 64                   /* picture width */
 #define H 30
 static uint8_t g_ch[H][W], g_fg[H][W], g_bg[H][W], g_dots[H][W];
+static int lm = 0, rm = W - 1, m69;   /* left/right margins (DECSLRM) once DECLRMM (?69h) is on */
 static int vr, vc, wrap; static uint8_t sfg = 7, sbg = 0;
 static uint8_t g_stream[1 << 16]; static int g_n;
 void uart_write_all(uart_id_t id, const void *d, uint16_t n) { memcpy(g_stream + g_n, d, n); g_n += n; }
@@ -31,7 +32,7 @@ static void put(uint8_t ch, uint8_t dots)
 {
     if (wrap) { vc = 0; vr++; wrap = 0; if (vr >= H) { fprintf(stderr, "scrolled!\n"); exit(2); } }
     g_ch[vr][vc] = ch; g_fg[vr][vc] = sfg; g_bg[vr][vc] = sbg; g_dots[vr][vc] = dots;
-    if (vc == W - 1) wrap = 1; else vc++;
+    if (vc == rm) wrap = 1; else vc++;
 }
 static void decode(const uint8_t *s, int n)
 {
@@ -40,13 +41,14 @@ static void decode(const uint8_t *s, int n)
         uint8_t b = s[i];
         if (b == 0x1b) {
             if (s[i + 1] != '[') { fprintf(stderr, "bad esc\n"); exit(2); }
-            i += 2; int p[8] = {0}, np = 0, have = 0; if (s[i] == '?') { while (s[i] < 0x40) i++; i++; continue; }
+            i += 2; int p[8] = {0}, np = 0, have = 0; if (s[i] == '?') { if (!strncmp((const char *)s + i, "?69h", 4)) m69 = 1; while (s[i] < 0x40) i++; i++; continue; }
             while (s[i] < 0x40) { if (s[i] == ';') { np++; } else { p[np] = p[np] * 10 + s[i] - '0'; have = 1; } i++; }
             np++; uint8_t f = s[i++]; int p0 = p[0] ? p[0] : 1;
-            if (f == 'H') { vr = (p[0] ? p[0] : 1) - 1; vc = (np > 1 && p[1] ? p[1] : 1) - 1; wrap = 0; if (vr >= H || vc >= W) { fprintf(stderr, "cup oob\n"); exit(2);} }
+            if (f == 's') { if (m69 && np > 0) { lm = p[0] - 1; rm = p[1] - 1; vr = 0; vc = 0; wrap = 0; } }
+            else if (f == 'H') { vr = (p[0] ? p[0] : 1) - 1; vc = (np > 1 && p[1] ? p[1] : 1) - 1; wrap = 0; if (vr >= H || vc >= W) { fprintf(stderr, "cup oob\n"); exit(2);} }
             else if (f == 'C') { if (wrap) { fprintf(stderr, "CUF in wrap\n"); } vc += p0; if (vc > W - 1) vc = W - 1; wrap = 0; }
-            else if (f == 'P') { wrap = 0; for (int c = vc; c < W; c++) { if (c + p0 < W) { g_ch[vr][c] = g_ch[vr][c + p0]; g_fg[vr][c] = g_fg[vr][c + p0]; g_bg[vr][c] = g_bg[vr][c + p0]; g_dots[vr][c] = g_dots[vr][c + p0]; } else blank(vr, c); } }
-            else if (f == '@') { wrap = 0; for (int c = W - 1; c >= vc; c--) { if (c - p0 >= vc) { g_ch[vr][c] = g_ch[vr][c - p0]; g_fg[vr][c] = g_fg[vr][c - p0]; g_bg[vr][c] = g_bg[vr][c - p0]; g_dots[vr][c] = g_dots[vr][c - p0]; } else blank(vr, c); } }
+            else if (f == 'P') { wrap = 0; for (int c = vc; c <= rm; c++) { if (c + p0 <= rm) { g_ch[vr][c] = g_ch[vr][c + p0]; g_fg[vr][c] = g_fg[vr][c + p0]; g_bg[vr][c] = g_bg[vr][c + p0]; g_dots[vr][c] = g_dots[vr][c + p0]; } else blank(vr, c); } }
+            else if (f == '@') { wrap = 0; for (int c = rm; c >= vc; c--) { if (c - p0 >= vc) { g_ch[vr][c] = g_ch[vr][c - p0]; g_fg[vr][c] = g_fg[vr][c - p0]; g_bg[vr][c] = g_bg[vr][c - p0]; g_dots[vr][c] = g_dots[vr][c - p0]; } else blank(vr, c); } }
             else if (f == 'J') { sfg = 7; for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) blank(r, c); }
             else if (f == 'm') {
                 if (!have) { sfg = 7; sbg = 0; }
@@ -57,7 +59,7 @@ static void decode(const uint8_t *s, int n)
                     else if (v >= 40 && v <= 47) sbg = v - 40; else if (v >= 100 && v <= 107) sbg = v - 100 + 8;
                     else { fprintf(stderr, "bad sgr %d\n", v); exit(2); } }
             } else { fprintf(stderr, "bad csi %c\n", f); exit(2); }
-        } else if (b == '\r') { vc = 0; wrap = 0; i++; }
+        } else if (b == '\r') { vc = (vc >= lm) ? lm : 0; wrap = 0; i++; }
         else if (b == '\n') { vr++; if (vr >= H) { fprintf(stderr, "LF scrolled\n"); exit(2);} i++; }
         else if (b == ' ') { put(' ', 0); i++; }
 #if DISPLAY_OCTANTS
@@ -83,7 +85,7 @@ int main(int argc, char **argv)
     uint8_t pad_prev = 0;
     nes_bus_init(k_rom_prg, ROM_PRG_SIZE, k_rom_chr, ROM_VERT_MIRROR != 0);
     cpu6502_reset();
-    display_init(); g_n = 0; decode(g_stream, 0);
+    display_init(); decode(g_stream, g_n); g_n = 0;   /* the init string sets the margins */
     const char *init = "\x1b[2J"; decode((const uint8_t *)init, 4);
     uint8_t px_prev = 0, last_x = 0; int bad = 0;
     for (int f = 0; f < frames; f++) {

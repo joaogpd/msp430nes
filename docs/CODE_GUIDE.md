@@ -378,7 +378,10 @@ A terminal understands text plus *escape sequences* (commands starting with the 
 | `ESC [ n P` | delete n characters; the rest of the row moves left | scrolling a row left |
 | `ESC [ n @` | insert n blanks; the rest of the row moves right | scrolling a row right |
 | `ESC [ 2 J`, `ESC [ ? 25 l` | clear the screen, hide the cursor | `display_init` |
+| `ESC [ ? 69 h`, `ESC [ 1 ; 64 s` | enable left/right margins and set them to columns 1-64 (DECLRMM, DECSLRM) | `display_init`: in a terminal wider than 64 columns, delete/insert then stay inside the picture. PuTTY ignores both. |
 | `ESC ] 0 ; text BEL` | set the window title | stats |
+
+The encoder never relies on autowrap and never writes past column 64, so a terminal wider than 64 columns works; scrolling a row right deletes its last n cells before inserting n blanks, so nothing is pushed past the picture even where margins are not supported. `tools/host_test/ansi.sh` decodes the stream at 64 and 100 columns, including margins, and fails on any cell left past column 64.
 
 Each cell is one character drawn in two colours: a **space** (one colour), or an **octant**, a Unicode character showing 2×4 sub-blocks, each in the foreground or background colour. Unicode 16 added octants (U+1CD00 onwards). Of the 256 possible patterns, 230 are new octant characters, 22 reuse older block characters such as `▀`, `▌` or the quadrants, and the 4 single-dot patterns have no character in the generated table, so they are drawn as the nearest two-dot pattern instead. [`tools/gen_octants.py`](../tools/gen_octants.py) builds the full pattern-to-UTF-8 table from Unicode's data into [`nes/octants.h`](../nes/octants.h). The font must contain these characters; that's why the project needs "Cascadia Mono PL".
 

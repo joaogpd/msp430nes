@@ -84,6 +84,7 @@ class Screen:
         self.bg = [[0] * self.tw for _ in range(H)]
         self.dots = [[0] * self.tw for _ in range(H)]
         self.r = self.c = 0
+        self.m69, self.lm, self.rm = False, 0, self.tw - 1   # left/right margins (DECSLRM) once DECLRMM (?69h) is on
         self.wrap = False
         self.sfg, self.sbg = 7, 0
 
@@ -98,7 +99,7 @@ class Screen:
             return
         self.ch[self.r][self.c], self.fg[self.r][self.c], self.bg[self.r][self.c] = ch, self.sfg, self.sbg
         self.dots[self.r][self.c] = dots
-        if self.c == self.tw - 1:
+        if self.c == self.rm:
             self.wrap = True
         else:
             self.c += 1
@@ -113,14 +114,19 @@ class Screen:
         elif final == "C":
             self.c = min(self.c + p0, self.tw - 1)
             self.wrap = False
+        elif final == "s":
+            if self.m69 and len(p) > 1 and p[0] and p[1]:
+                self.lm, self.rm = p[0] - 1, min(p[1], self.tw) - 1
+                self.r = self.c = 0
+                self.wrap = False
         elif final in "P@" and self.r < H:
             row = (self.ch[self.r], self.fg[self.r], self.bg[self.r], self.dots[self.r])
             self.wrap = False
             for arr, fill in zip(row, (" ", self.sfg, self.sbg, 0)):
                 if final == "P":
-                    arr[self.c:] = arr[self.c + p0:] + [fill] * min(p0, self.tw - self.c)
+                    arr[self.c:self.rm + 1] = arr[self.c + p0:self.rm + 1] + [fill] * min(p0, self.rm + 1 - self.c)
                 else:
-                    arr[self.c:] = ([fill] * min(p0, self.tw - self.c) + arr[self.c:])[:self.tw - self.c]
+                    arr[self.c:self.rm + 1] = ([fill] * min(p0, self.rm + 1 - self.c) + arr[self.c:self.rm + 1])[:self.rm + 1 - self.c]
         elif final == "J":
             for r in range(H):
                 for c in range(self.tw):
@@ -167,7 +173,10 @@ class Screen:
                     if not m:
                         break
                     params, final = m.group(1).decode(), chr(m.group(2)[0])
-                    if not params.startswith("?"):
+                    if params == "?69" and final in "hl":
+                        self.m69 = final == "h"
+                        self.lm, self.rm = 0, self.tw - 1
+                    elif not params.startswith("?"):
                         self._csi(params, final)
                     i = m.end()
                 elif nxt == 0x5D:  # OSC ... BEL or ST
@@ -184,7 +193,7 @@ class Screen:
                 else:
                     i += 2
             elif b == 0x0D:
-                self.c, self.wrap = 0, False
+                self.c, self.wrap = (self.lm if self.c >= self.lm else 0), False
                 i += 1
             elif b == 0x0A:
                 self.r += 1
