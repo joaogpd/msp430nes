@@ -339,7 +339,7 @@ else {
         Write-Host "Opening the inline terminal in Windows Terminal..." -ForegroundColor Green
         $ps = (Get-Process -Id $PID).Path
         Set-WtFragment
-        Start-Process -FilePath $wt.Source -ArgumentList "-p", "`"NES on MSP430`"", "--size", "64,32", "`"$ps`"", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Baud", $Baud, "-Mode", "inline", "-Port", $Port
+        Start-Process -FilePath $wt.Source -ArgumentList "--size", "64,32", "new-tab", "-p", "`"NES on MSP430`"", "`"$ps`"", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Baud", $Baud, "-Mode", "inline", "-Port", $Port
     }
     else {
         Start-InlineTerminal -ComPort $Port -BaudRate $Baud
