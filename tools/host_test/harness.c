@@ -86,7 +86,7 @@ int main(int argc, char **argv)
             uint8_t *s0 = host_oam();
             fprintf(stderr, "f%d spr0 y=%u t=%02x a=%02x x=%u\n", f, s0[0], s0[1], s0[2], s0[3]);
         }
-        printf("%d fb=%08x ram=%08x nt=%08x", f, (unsigned)fnv(fb, sizeof fb), f, (unsigned)fnv(nes_ram, sizeof nes_ram), (unsigned)fnv(host_nt(), 2048));
+        printf("%d fb=%08x ram=%08x nt=%08x", f, (unsigned)fnv(fb + 64 * (getenv("HASH_FROM") ? atoi(getenv("HASH_FROM")) : 0), sizeof fb - 64 * (getenv("HASH_FROM") ? atoi(getenv("HASH_FROM")) : 0)), f, (unsigned)fnv(nes_ram, sizeof nes_ram), (unsigned)fnv(host_nt(), 2048));
 #ifndef NEW
         printf(" a=%02x x=%02x y=%02x sp=%02x p=%02x pc=%04x", regs[0], regs[1], regs[2], regs[3], regs[4], pc);
 #else

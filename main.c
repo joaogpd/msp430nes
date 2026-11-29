@@ -26,7 +26,7 @@ int _system_pre_init(void)
 #define FRAME_CYCLES    29780u
 #define VBLANK_CYCLES   2273u
 #define SPRITE0_CYCLES  3500u           /* CPU cycles from frame top to the HUD sprite 0 hit */
-#define MIN_RENDER_GAP  3u              /* render at most every 3rd frame: a picture costs ~15-30 ms (render 6-8 ms, ANSI encode 11-20 ms) */
+#define MIN_RENDER_GAP  2u              /* render at most every 2nd frame (picture ~15-20 ms: render 6-8 ms, encode 9-14 ms) */
 #define FRAME_MCLK      (MCLK_HZ / 60u)  /* 60 Hz pacing */
 #define MCLK_HZ         16000000ul
 #define STATS_PERIOD    MCLK_HZ          /* window title update, in MCLK cycles (~1 s) */

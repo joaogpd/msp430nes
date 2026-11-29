@@ -13,6 +13,13 @@ static uint8_t s_oam[256] = { 0 };
 
 #pragma PERSISTENT(s_quad)
 static uint8_t        s_quad[512] = { 0 };
+/* Same, for the status bar (rows above the sprite 0 split): a quadrant lights up from HUD_THRESH
+ * foreground pixels instead of a majority, so thin glyph strokes survive. */
+#pragma PERSISTENT(s_quad_h)
+static uint8_t        s_quad_h[512] = { 0 };
+#ifndef HUD_THRESH
+#define HUD_THRESH 6u
+#endif
 static uint8_t        s_pal[32];
 static const uint8_t *s_chr;
 static bool           s_vert_mirror;
@@ -285,9 +292,10 @@ static const uint8_t k_pc4[16] = { 0u, 1u, 1u, 2u, 1u, 2u, 2u, 3u, 1u, 2u, 2u, 3
 /*
  * Majority colour (0..3) of the 4x4 quadrant (qx, qy) of an 8x8 tile.
  * Ties go to a non-zero colour, so thin strokes survive against colour 0.
- * Only used at boot to fill s_quad.
+ * With thr != 0: the dominant non-zero colour if at least thr pixels are non-zero, else 0.
+ * Only used at boot to fill s_quad and s_quad_h.
  */
-static uint8_t sample_tile_quad(uint16_t chr_off, uint8_t qx, uint8_t qy)
+static uint8_t sample_tile_quad(uint16_t chr_off, uint8_t qx, uint8_t qy, uint8_t thr)
 {
     const uint8_t *p = &s_chr[chr_off + ((uint16_t)qy << 2)];
     uint8_t shift = (qx == 0u) ? 4u : 0u;
@@ -305,6 +313,7 @@ static uint8_t sample_tile_quad(uint16_t chr_off, uint8_t qx, uint8_t qy)
     uint8_t bn   = n1;
     if (n2 > bn) { best = 2u; bn = n2; }
     if (n3 > bn) { best = 3u; bn = n3; }
+    if (thr != 0u) { return ((uint8_t)(n1 + n2 + n3) >= thr) ? best : 0u; }
     uint8_t n0 = (uint8_t)(16u - (uint8_t)(n1 + n2 + n3));
     return (bn >= n0) ? best : 0u;
 }
@@ -316,12 +325,14 @@ static void build_quads(void)
     for (t = 0u; t < 512u; t++)
     {
         uint16_t off = (uint16_t)(t << 4);
-        uint8_t  v = 0u, q;
+        uint8_t  v = 0u, h = 0u, q;
         for (q = 0u; q < 4u; q++)
         {
-            v |= (uint8_t)(sample_tile_quad(off, (uint8_t)(q & 1u), (uint8_t)(q >> 1)) << (q << 1));
+            v |= (uint8_t)(sample_tile_quad(off, (uint8_t)(q & 1u), (uint8_t)(q >> 1), 0u) << (q << 1));
+            h |= (uint8_t)(sample_tile_quad(off, (uint8_t)(q & 1u), (uint8_t)(q >> 1), HUD_THRESH) << (q << 1));
         }
         s_quad[t] = v;
+        s_quad_h[t] = h;
     }
 }
 
@@ -335,6 +346,7 @@ static void build_quads(void)
 #define PLAN_FULL 127
 static uint16_t s_ntb[4];          /* offset in s_nt of each of the 4 logical nametables */
 static uint8_t  s_bgc[4][4];       /* [palette][colour] -> fb value (bg colour, or palette | opaque flag) */
+static const uint8_t *s_qtab;       /* quadrant table of the rows being drawn (s_quad or s_quad_h) */
 static uint16_t s_bgt;             /* background pattern table base (tile index) */
 static int8_t   s_plan[DISP_H];    /* 0 = keep row, PLAN_FULL = redraw, else horizontal shift in cells */
 static uint8_t  s_spr_rows[DISP_H];/* rows covered by sprites at the last render */
@@ -372,7 +384,7 @@ static void draw_cells(uint8_t *o0, uint8_t *o1, uint8_t xbase, uint8_t c0, uint
         uint8_t  tile = s_nt[base + t_off + tx];
         uint8_t  attr = s_nt[base + a_off + (tx >> 2)];
         const uint8_t *cl = s_bgc[(attr >> (ash_y | (tx & 2u))) & 3u];
-        uint8_t  qb   = s_quad[s_bgt + tile];
+        uint8_t  qb   = s_qtab[s_bgt + tile];
         uint8_t  q0   = (uint8_t)(qb >> sh0);
         if ((xc & 1u) != 0u)            /* only the first tile of a row can start on its second cell */
         {
@@ -470,7 +482,7 @@ void ppu_render_frame(uint8_t *fb)
     uint8_t ctrl_k = (uint8_t)(s_ctrl & 0x38u);
     uint8_t mask_k = (uint8_t)(s_mask & 0x18u);
     bool    all    = s_all_dirty || (fb != s_l_fb) || (ctrl_k != s_l_ctrl) || (mask_k != s_l_mask) ||
-                     (s_top_ycell != s_l_y);
+                     (s_top_ycell != s_l_y) || (s_split_row != s_l_sr);
     uint8_t n, r, k;
     uint8_t bg_col = (uint8_t)(s_pal[0] & 0x3Fu);
 #ifdef PPU_PROF
@@ -562,6 +574,7 @@ void ppu_render_frame(uint8_t *fb)
         for (r = 0u; r < DISP_H; )
         {
             int8_t   pl   = s_plan[r];
+            s_qtab = ((r < s_split_row) && (s_split_row < DISP_H)) ? s_quad_h : s_quad;
             uint8_t  xb   = (r < s_split_row) ? s_top_xcell : s_split_xcell;
             uint8_t *out  = &fb[(uint16_t)r * DISP_W];
             uint8_t  step = 1u;
