@@ -13,11 +13,11 @@ Work in progress. Mapper 0 (NROM) games only; tested with one game so far.
 | | |
 |---|---|
 | CPU | official 6502 opcodes through a 256-entry handler table; unofficial opcodes are NOPs of the right length |
-| Picture | background with scroll and a status-bar split at sprite 0, sprites (8×8 and 8×16, flips, priority), each 4×4 NES-pixel block downsampled to its majority colour |
+| Picture | incremental (only changed rows are redrawn): background with scroll and a status-bar split at sprite 0, sprites (8×8 and 8×16, flips, priority), each 4×4 NES-pixel block downsampled to its majority colour |
 | Output | only changed cells are sent; rows are shifted with Delete/Insert Character when the playfield scrolls |
 | Input | keyboard over UART with hold timing and toggle keys; LaunchPad buttons S1 = Start, S2 = A |
 | Sound | not yet (planned, see [ROADMAP.md](ROADMAP.md)) |
-| Speed | about 40–70% of real speed, depending on how often a picture is drawn; drawing a picture is the current bottleneck |
+| Speed | about 60–78% of real speed in gameplay at 12–15 pictures per second; encoding the ANSI output (11–20 ms per picture) is the current bottleneck |
 
 Measured numbers, the architecture and the plan are in [ROADMAP.md](ROADMAP.md).
 
