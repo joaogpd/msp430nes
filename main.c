@@ -41,11 +41,13 @@ static char s_title[64];
 static uint8_t s_fb[FB_SIZE] = { 0 };
 
 static volatile bool s_repaint;
+static volatile bool s_reset;      /* Ctrl+R, or S1+S2 held: power-cycle the emulated console */
 
 static bool on_uart_rx(uart_id_t id, uint8_t b, bool err)
 {
     (void)id; (void)err;
     if (b == 0x0Cu) { s_repaint = true; return true; }   /* Ctrl+L: full repaint */
+    if (b == 0x12u) { s_reset = true; return true; }     /* Ctrl+R: reset the console */
     kbd_rx(b, timer_cyc_now());
     return true;
 }
@@ -177,8 +179,30 @@ int main(void)
 
     uint8_t  gap      = 0u;
     uint32_t deadline = timer_cyc_now();
+    uint8_t  both_held = 0u;
     for (;;)
     {
+        /* Reset: Ctrl+R from the terminal, or both LaunchPad buttons held for about 1 s.
+         * Same as power-on: RAM, PPU and CPU are reinitialised and the screen is repainted. */
+        if (board_s1_pressed() && board_s2_pressed())
+        {
+            if (both_held < 60u) { both_held++; }
+            if (both_held == 60u) { s_reset = true; both_held = 61u; }
+        }
+        else
+        {
+            both_held = 0u;
+        }
+        if (s_reset)
+        {
+            s_reset = false;
+            nes_bus_init(k_rom_prg, ROM_PRG_SIZE, k_rom_chr, ROM_VERT_MIRROR != 0);
+            cpu6502_reset();
+            display_init();
+            gap = 0u;
+            deadline = timer_cyc_now();
+        }
+
         uint32_t t_emu = timer_cyc_now();
 
         /* Update controller from all input sources */

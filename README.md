@@ -13,7 +13,7 @@ Work in progress. Mapper 0 (NROM) games only; tested with one game so far.
 | | |
 |---|---|
 | CPU | official 6502 opcodes through a 256-entry handler table; unofficial opcodes are NOPs of the right length |
-| Picture | incremental (only changed rows are redrawn): background with scroll (in 4-pixel steps) and a status-bar split at sprite 0, sprites (8×8 and 8×16, flips, priority) at 2-pixel resolution. Each terminal cell is a Unicode octant (2×4 dots of 2×2 NES pixels, the two most frequent colours of the cell; the other dots snap to the nearer), 256-colour palette. `DISPLAY_OCTANTS 0` in `nes/display.h` goes back to half blocks (64×60, Braille status bar). Glyph table: `tools/gen_octants.py` -> `nes/octants.h` |
+| Picture | incremental (only changed rows are redrawn): background with scroll (in 4-pixel steps) and a status-bar split at sprite 0, sprites (8Ã—8 and 8Ã—16, flips, priority) at 2-pixel resolution. Each terminal cell is a Unicode octant (2Ã—4 dots of 2Ã—2 NES pixels, the two most frequent colours of the cell; the other dots snap to the nearer), 256-colour palette. `DISPLAY_OCTANTS 0` in `nes/display.h` goes back to half blocks (64Ã—60, Braille status bar). Glyph table: `tools/gen_octants.py` -> `nes/octants.h` |
 | Output | only changed cells are sent; rows are shifted with Delete/Insert Character when the playfield scrolls |
 | Input | keyboard over UART with hold timing and toggle keys; LaunchPad buttons S1 = Start, S2 = A |
 | Sound | not yet (planned, see [ROADMAP.md](ROADMAP.md)) |
@@ -97,6 +97,7 @@ Use `load`, which leaves the board running. DSLite's `flash` operation leaves th
 | Q / E | latch Left / Right held |
 | X | release the latch |
 | Ctrl+L | repaint the whole screen |
+| Ctrl+R | reset the console (like power-cycling the NES); also: hold both LaunchPad buttons S1 + S2 for about 1 s |
 
 Opposite directions release each other. Windows only auto-repeats the last key pressed, so use the latches (Q/E) and run lock (L) when you need a direction or B held while pressing another key. The hold timings are `KBD_*` constants in `nes/input.h`.
 

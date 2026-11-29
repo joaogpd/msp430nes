@@ -15,7 +15,7 @@ Key script: comma-separated steps run in order:
   wait:S        pause S seconds
   tap:K         send key K once
   hold:K:S      send K every 30 ms for S seconds (the firmware treats repeats as held)
-Keys: a single character (d, j, k, ...), or enter, space, up, down, left, right, ctrl-l.
+Keys: a single character (d, j, k, ...), or enter, space, up, down, left, right, ctrl-l, ctrl-r.
 """
 import argparse
 import os
@@ -54,7 +54,7 @@ def _octant_table():
 OCT = _octant_table()
 
 KEYS = {"enter": b"\r", "space": b" ", "up": b"\x1b[A", "down": b"\x1b[B", "right": b"\x1b[C", "left": b"\x1b[D",
-        "ctrl-l": b"\x0c"}
+        "ctrl-l": b"\x0c", "ctrl-r": b"\x12"}
 
 
 class Screen:
