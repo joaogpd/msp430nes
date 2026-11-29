@@ -72,7 +72,7 @@ Use `load`, which leaves the board running. DSLite's `flash` operation leaves th
 .\play.bat
 ```
 
-`play.bat` finds the LaunchPad's COM port and opens the **inline terminal** (PowerShell, `tools/launch_terminal.ps1`; in Windows Terminal if `wt` is installed, otherwise the console you ran it from). The inline terminal reads the real keyboard state about 60 times a second (only while its window has focus) and sends it to the board as pad packets, so held and simultaneous keys (run + jump, Right + A) are exact and need no auto-repeat tuning. PuTTY is still available and works as before (the firmware infers held keys from auto-repeat, see below):
+`play.bat` finds the LaunchPad's COM port. **If Windows Terminal (`wt`) is installed**, it opens the **inline terminal** (PowerShell, `tools/launch_terminal.ps1`) in Windows Terminal; **otherwise it opens PuTTY**, because the classic Windows console can't draw the octant characters the picture uses. Force either with `play.bat inline` or `play.bat putty`. In Windows Terminal, select the "Cascadia Mono PL" font in the profile if the picture shows boxes. The inline terminal reads the real keyboard state about 60 times a second (only while its window has focus) and sends it to the board as pad packets, so held and simultaneous keys (run + jump, Right + A) are exact and need no auto-repeat tuning. PuTTY is still available and works as before (the firmware infers held keys from auto-repeat, see below):
 
 ```powershell
 .\play.bat putty

@@ -295,7 +295,10 @@ if ([string]::IsNullOrWhiteSpace($Port)) {
 
 $puttyPath = Find-PuttyExe
 if ($Mode -eq "auto") {
-    $Mode = "inline"      # exact held / simultaneous keys; "putty" is still available
+    # Inline gives exact held/simultaneous keys, but the octant picture needs Windows Terminal:
+    # the classic console (conhost) can't draw characters outside the BMP. Without wt, use PuTTY.
+    $haveWt = [bool](Get-Command wt -ErrorAction SilentlyContinue) -or [bool]$env:WT_SESSION
+    $Mode = if ($haveWt -or -not $puttyPath) { "inline" } else { "putty" }
 }
 
 if ($Mode -eq "putty") {
