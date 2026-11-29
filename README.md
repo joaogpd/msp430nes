@@ -2,7 +2,7 @@
 
 An NES emulator that runs on a **TI MSP430FR5994 LaunchPad**: a 16 MHz, 16-bit microcontroller with 8 KB of SRAM and 256 KB of FRAM.
 
-The board does everything: 6502 CPU, picture processing, rendering and input. It sends the picture over the LaunchPad's UART to a terminal (PuTTY) as coloured ANSI half-block characters (64×60 pixels, 16 colours) and reads the keyboard back over the same UART. No PC-side software is needed beyond a terminal.
+The board does everything: 6502 CPU, picture processing, rendering and input. It sends the picture over the LaunchPad's UART to a terminal (PuTTY) as coloured ANSI half-block characters (64×60 pixels, xterm 256-colour palette, nearest-colour map of the NES palette; `ANSI_256=0` in `render_ansi.c` goes back to 16) and reads the keyboard back over the same UART. No PC-side software is needed beyond a terminal.
 
 > **No game data is included.** You need a ROM you have dumped yourself (see [ROM](#rom)).
 

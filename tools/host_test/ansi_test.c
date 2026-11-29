@@ -36,7 +36,7 @@ static void decode(const uint8_t *s, int n)
         uint8_t b = s[i];
         if (b == 0x1b) {
             if (s[i + 1] != '[') { fprintf(stderr, "bad esc\n"); exit(2); }
-            i += 2; int p[4] = {0}, np = 0, have = 0; if (s[i] == '?') { while (s[i] < 0x40) i++; i++; continue; }
+            i += 2; int p[8] = {0}, np = 0, have = 0; if (s[i] == '?') { while (s[i] < 0x40) i++; i++; continue; }
             while (s[i] < 0x40) { if (s[i] == ';') { np++; } else { p[np] = p[np] * 10 + s[i] - '0'; have = 1; } i++; }
             np++; uint8_t f = s[i++]; int p0 = p[0] ? p[0] : 1;
             if (f == 'H') { vr = (p[0] ? p[0] : 1) - 1; vc = (np > 1 && p[1] ? p[1] : 1) - 1; wrap = 0; if (vr >= H || vc >= W) { fprintf(stderr, "cup oob\n"); exit(2);} }
@@ -48,6 +48,7 @@ static void decode(const uint8_t *s, int n)
                 if (!have) { sfg = 7; sbg = 0; }
                 for (int k = 0; k < np; k++) { int v = p[k];
                     if (v == 0) { sfg = 7; sbg = 0; }
+                    else if ((v == 38 || v == 48) && k + 2 < np && p[k + 1] == 5) { if (v == 38) sfg = p[k + 2]; else sbg = p[k + 2]; k += 2; }
                     else if (v >= 30 && v <= 37) sfg = v - 30; else if (v >= 90 && v <= 97) sfg = v - 90 + 8;
                     else if (v >= 40 && v <= 47) sbg = v - 40; else if (v >= 100 && v <= 107) sbg = v - 100 + 8;
                     else { fprintf(stderr, "bad sgr %d\n", v); exit(2); } }

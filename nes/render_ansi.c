@@ -2,6 +2,19 @@
 #include "drivers/msp430/uart.h"
 #include <string.h>
 
+/* ANSI_256 = 1: NES colour -> xterm 256-colour index (16..254, nearest in CIE Lab; see tools/gen_palette.py),
+ * sent as ESC[38;5;Nm / ESC[48;5;Nm. 0: 16 ANSI colours. */
+#ifndef ANSI_256
+#define ANSI_256 1
+#endif
+#if ANSI_256
+static const uint8_t k_nes_to_ansi[64] = {
+   240, 17, 18, 18, 53, 89, 52, 52,235, 22, 22, 22,236, 16, 16, 16,
+   246, 26, 20, 56, 91,125, 88, 94, 58, 22, 28, 22, 23, 16, 16, 16,
+   254, 75,105,134,207,205,167,172,142,112, 76, 42, 38,237, 16, 16,
+   254,153,146,182,219,218,181,180,186,149,150,115,152,247, 16, 16
+};
+#else
 /* Map 64 NES palette indices -> ANSI 16-color index (0..7 normal, 8..15 bright) */
 static const uint8_t k_nes_to_ansi[64] = {
     7, 4, 4, 5, 5, 1, 1, 3, 3, 2, 2, 2, 6, 0, 0, 0,
@@ -9,6 +22,7 @@ static const uint8_t k_nes_to_ansi[64] = {
    15,14,12,13,13, 9, 9,11,11,10,10,10,14, 8, 0, 0,
    15,14,12,13,13, 9, 9,11,11,10,10,10,14, 7, 0, 0
 };
+#endif
 
 /* Previous frame in FRAM for cell-level diffing: what the terminal shows */
 /* One word per cell: ANSI top colour | bottom colour << 8; 0xFFFF = unknown (never a real pair) */
@@ -126,6 +140,16 @@ static void move_to(uint8_t r, uint8_t c, bool will_print)
     s_cc = c;
 }
 
+#if ANSI_256
+static void emit_sgr(bool has_fg, uint8_t fg, bool has_bg, uint8_t bg)
+{
+    emit(''); emit('[');
+    if (has_fg) { emit('3'); emit('8'); emit(';'); emit('5'); emit(';'); emit_num(fg); }
+    if (has_fg && has_bg) { emit(';'); }
+    if (has_bg) { emit('4'); emit('8'); emit(';'); emit('5'); emit(';'); emit_num(bg); }
+    emit('m');
+}
+#else
 static void emit_sgr(bool has_fg, uint8_t fg, bool has_bg, uint8_t bg)
 {
     emit('\x1b'); emit('[');
@@ -134,6 +158,7 @@ static void emit_sgr(bool has_fg, uint8_t fg, bool has_bg, uint8_t bg)
     if (has_bg) { emit_num((bg < 8u) ? (uint8_t)(40u + bg) : (uint8_t)(92u + bg)); }
     emit('m');
 }
+#endif
 
 static void emit_cell_char(uint8_t t, uint8_t b)
 {

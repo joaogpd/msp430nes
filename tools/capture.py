@@ -30,11 +30,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "capture")
 W, H = 64, 30
 
-# PuTTY's default 16-colour palette
+# PuTTY's default 16-colour palette; 16..255 are the standard xterm cube and grey ramp
 PALETTE = [
     (0, 0, 0), (187, 0, 0), (0, 187, 0), (187, 187, 0), (0, 0, 187), (187, 0, 187), (0, 187, 187), (187, 187, 187),
     (85, 85, 85), (255, 85, 85), (85, 255, 85), (255, 255, 85), (85, 85, 255), (255, 85, 255), (85, 255, 255), (255, 255, 255),
 ]
+
+_LV = [0, 95, 135, 175, 215, 255]
+PALETTE += [(_LV[i // 36], _LV[i // 6 % 6], _LV[i % 6]) for i in range(216)]
+PALETTE += [(8 + 10 * i,) * 3 for i in range(24)]
 
 KEYS = {"enter": b"\r", "space": b" ", "up": b"\x1b[A", "down": b"\x1b[B", "right": b"\x1b[C", "left": b"\x1b[D",
         "ctrl-l": b"\x0c"}
@@ -96,7 +100,16 @@ class Screen:
                 for c in range(W):
                     self._blank(r, c)
         elif final == "m":
-            for v in p:
+            i = 0
+            while i < len(p):
+                v = p[i]
+                if v in (38, 48) and i + 2 < len(p) and p[i + 1] == 5:
+                    if v == 38:
+                        self.sfg = p[i + 2]
+                    else:
+                        self.sbg = p[i + 2]
+                    i += 3
+                    continue
                 if v == 0:
                     self.sfg, self.sbg = 7, 0
                 elif 30 <= v <= 37:
@@ -107,6 +120,7 @@ class Screen:
                     self.sbg = v - 40
                 elif 100 <= v <= 107:
                     self.sbg = v - 92
+                i += 1
         else:
             self.warnings += 1
 
@@ -196,7 +210,7 @@ def write_png(path, px, scale=8):
     for row in px:
         line = bytearray()
         for v in row:
-            line += bytes(PALETTE[v & 15]) * scale
+            line += bytes(PALETTE[v & 255]) * scale
         for _ in range(scale):
             raw += b"\x00" + line
     def chunk(tag, data):
