@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "nes/display.h"
+#include "nes/bus.h"
 
 void    ppu_reset(const uint8_t *chr_rom, bool vertical_mirror);
 uint8_t ppu_cpu_read(uint16_t reg);             /* reg = 0..7 ($2000-$2007) */
@@ -15,6 +16,7 @@ void    ppu_exit_vblank(void);
 void    ppu_render_frame(uint8_t *fb_64x60);
 void    ppu_frame_hint(frame_hint_t *h);        /* scroll used by the last ppu_render_frame */
 void    ppu_set_sprite0_hit(void);
+void    ppu_state(state_io_t io, bool load);    /* save state; load forces a full re-render */
 
 /* Temporary profiling (title shows per-picture plan/bg/sprite time in us, and rows drawn full/shifted) */
 #ifdef __MSP430__

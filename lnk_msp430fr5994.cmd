@@ -64,7 +64,7 @@ MEMORY
     INFOA                   : origin = 0x1980, length = 0x80
     RAM                     : origin = 0x1C00, length = 0x1000
     FRAM                    : origin = 0x4000, length = 0xBF80
-    FRAM2                   : origin = 0x10000,length = 0x33FF8 /* Boundaries changed to fix CPU47 */
+    FRAM2                   : origin = 0x10000,length = 0x32800 /* Boundaries changed to fix CPU47; 0x42800..0x43C00 = save state slot (nes/savestate.h) */
     JTAGSIGNATURE           : origin = 0xFF80, length = 0x0004, fill = 0xFFFF
     BSLSIGNATURE            : origin = 0xFF84, length = 0x0004, fill = 0xFFFF
     IPESIGNATURE            : origin = 0xFF88, length = 0x0008, fill = 0xFFFF

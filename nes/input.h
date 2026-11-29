@@ -13,6 +13,8 @@
  * Keys: WASD/arrows = D-pad, J = A, K = B, Enter = Start, Space = Select,
  *       L = run lock (toggle B held), Q / E = latch Left / Right held,
  *       X = release the direction latch. Opposite directions release each other.
+ * Save state: F5 = save (ESC [ 1 5 ~), F9 = load (ESC [ 2 0 ~); main.c adds
+ * Ctrl+T / Ctrl+Y as fallbacks. kbd_rx only raises s_kbd_cmd, main acts on it.
  */
 #ifndef NES_INPUT_H
 #define NES_INPUT_H
@@ -53,7 +55,10 @@ static uint32_t s_kbd_last[KS_COUNT];
 static uint32_t s_kbd_until[8];
 static uint8_t  s_kbd_held;                     /* timed buttons */
 static uint8_t  s_kbd_latch;                    /* run lock / direction latch */
-static uint8_t  s_kbd_esc;                      /* 0 none, 1 saw ESC, 2 saw ESC [ */
+static uint8_t  s_kbd_esc;                      /* 0 none, 1 saw ESC, 2 saw ESC [, 3 inside ESC [ n.. */
+static uint8_t  s_kbd_num;                      /* number of an ESC [ n ~ sequence */
+enum { KCMD_SAVE = 1, KCMD_LOAD = 2 };
+static volatile uint8_t s_kbd_cmd;              /* pending KCMD_*, taken by main once per frame */
 
 static int8_t kbd_slot(uint8_t b)
 {
@@ -85,8 +90,20 @@ static void kbd_rx(uint8_t b, uint32_t now)
         if (b == '[' || b == 'O') { s_kbd_esc = 2u; return; }
         s_kbd_esc = 0u;                         /* not a sequence: handle b normally */
     }
+    else if (s_kbd_esc == 3u)
+    {
+        if (b >= '0' && b <= '9') { s_kbd_num = (uint8_t)(s_kbd_num * 10u + (b - '0')); if (s_kbd_num > 99u) { s_kbd_esc = 0u; } return; }
+        s_kbd_esc = 0u;
+        if (b == '~')
+        {
+            if (s_kbd_num == 15u) { s_kbd_cmd = KCMD_SAVE; }        /* F5 */
+            else if (s_kbd_num == 20u) { s_kbd_cmd = KCMD_LOAD; }   /* F9 */
+        }
+        return;
+    }
     else if (s_kbd_esc == 2u)
     {
+        if (b >= '0' && b <= '9') { s_kbd_num = (uint8_t)(b - '0'); s_kbd_esc = 3u; return; }
         s_kbd_esc = 0u;
         switch (b)                              /* arrows: A up, B down, C right, D left */
         {

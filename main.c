@@ -12,6 +12,7 @@
 #include "nes/bus.h"
 #include "nes/display.h"
 #include "nes/input.h"
+#include "nes/savestate.h"
 #include "nes/rom_data.h"
 
 /* Runs before the boot copy of the .TI.ramfunc code into LEA RAM. The watchdog
@@ -48,6 +49,8 @@ static bool on_uart_rx(uart_id_t id, uint8_t b, bool err)
     (void)id; (void)err;
     if (b == 0x0Cu) { s_repaint = true; return true; }   /* Ctrl+L: full repaint */
     if (b == 0x12u) { s_reset = true; return true; }     /* Ctrl+R: reset the console */
+    if (b == 0x14u) { s_kbd_cmd = KCMD_SAVE; return true; }   /* Ctrl+T: save state (fallback for F5) */
+    if (b == 0x19u) { s_kbd_cmd = KCMD_LOAD; return true; }   /* Ctrl+Y: load state (fallback for F9) */
     kbd_rx(b, timer_cyc_now());
     return true;
 }
@@ -64,6 +67,9 @@ static uint8_t src_launchpad(void)
 
 /* Controller sources, OR'd together. Add GPIO buttons / NES pad here. */
 static const input_ops_t k_inputs[] = { { src_uart_kbd }, { src_launchpad } };
+
+static const char *s_msg;           /* save state feedback, shown in the title for a few seconds */
+static uint8_t     s_msg_n;
 
 static uint16_t put_dec(uint16_t pos, uint32_t v)
 {
@@ -99,6 +105,7 @@ static void stats_report(uint32_t elapsed, uint16_t frames, uint16_t rendered,
     uint32_t ms    = elapsed / (MCLK_HZ / 1000u);
     uint32_t fps10 = (ms != 0u) ? (((uint32_t)frames * 10000u) / ms) : 0u;
     uint16_t pos   = put_str(0u, "]0;NES ");
+    if (s_msg_n != 0u) { s_msg_n--; pos = put_str(pos, s_msg); pos = put_str(pos, " "); }
     pos = put_dec(pos, fps10 / 10u);
     pos = put_str(pos, ".");
     pos = put_dec(pos, fps10 % 10u);
@@ -152,6 +159,20 @@ static void stats_report(uint32_t elapsed, uint16_t frames, uint16_t rendered,
     uart_write_all(UART_A0, s_title, pos);
 }
 
+/* F5 / F9: at a frame boundary, copy the machine to / from the FRAM slot */
+static void state_cmd(uint8_t cmd)
+{
+    uint16_t id = ss_rom_id(k_rom_prg, ROM_PRG_SIZE, k_rom_chr, (uint16_t)sizeof(k_rom_chr));
+    uint8_t  r  = (cmd == KCMD_SAVE) ? ss_save(id) : ss_load(id);
+    if (cmd == KCMD_LOAD && r == SS_OK) { display_init(); s_repaint = false; }
+    s_msg = (r == SS_OK) ? ((cmd == KCMD_SAVE) ? "SAVED" : "LOADED") : (r == SS_BADROM) ? "OTHER ROM" : (r == SS_FULL) ? "SAVE FAILED" : "NO STATE";
+    s_msg_n = 3u;
+    uint16_t pos = put_str(0u, "\033]0;NES ");
+    pos = put_str(pos, s_msg);
+    pos = put_str(pos, "");
+    uart_write_all(UART_A0, s_title, pos);
+}
+
 int main(void)
 {
     board_init(NULL);
@@ -199,6 +220,15 @@ int main(void)
             nes_bus_init(k_rom_prg, ROM_PRG_SIZE, k_rom_chr, ROM_VERT_MIRROR != 0);
             cpu6502_reset();
             display_init();
+            gap = 0u;
+            deadline = timer_cyc_now();
+        }
+
+        if (s_kbd_cmd != 0u)
+        {
+            uint8_t cmd = s_kbd_cmd;
+            s_kbd_cmd = 0u;
+            state_cmd(cmd);
             gap = 0u;
             deadline = timer_cyc_now();
         }

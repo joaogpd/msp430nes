@@ -25,6 +25,10 @@ void     cpu6502_irq(void);
  */
 uint16_t cpu6502_run(uint16_t budget);
 
+/* Save/restore registers and PC through io (see savestate.h); load also drops the idle/poll caches */
+#include "bus.h"
+void     cpu6502_state(state_io_t io, bool load);
+
 extern uint32_t cpu6502_instrs;        /* instructions executed (for stats) */
 extern uint32_t cpu6502_idle_cycles;   /* 6502 cycles skipped by idle detection */
 

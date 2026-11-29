@@ -90,3 +90,12 @@ void nes_bus_write(uint16_t addr, uint8_t val)
         if (s_pad_strobe) { s_pad1_shift = s_pad1_state; }
     }
 }
+
+void nes_bus_state(state_io_t io, bool load)
+{
+    io(nes_ram, sizeof(nes_ram));
+    io(&s_pad1_state, 1u);
+    io(&s_pad1_shift, 1u);
+    io(&s_pad_strobe, 1u);
+    if (load) { s_stall = 0u; }
+}

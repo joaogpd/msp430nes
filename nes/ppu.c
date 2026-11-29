@@ -205,6 +205,24 @@ void ppu_reset(const uint8_t *chr_rom, bool vertical_mirror)
     s_all_dirty   = true;
 }
 
+void ppu_state(state_io_t io, bool load)
+{
+    io(s_nt, sizeof(s_nt));
+    io(s_oam, sizeof(s_oam));
+    io(s_pal, sizeof(s_pal));
+    io(&s_ctrl, 1u); io(&s_mask, 1u); io(&s_status, 1u); io(&s_oam_addr, 1u); io(&s_vram_buf, 1u);
+    io(&s_v, 2u); io(&s_t, 2u); io(&s_fine_x, 1u); io(&s_w, 1u);
+    io(&s_top_xcell, 1u); io(&s_top_ycell, 1u); io(&s_split_xcell, 1u);
+    io(&s_split_row, 1u); io(&s_hit_row, 1u); io(&s_hit, 1u);
+    if (load)
+    {
+        s_all_dirty = true;
+#if DISPLAY_OCTANTS
+        s_pal_dirty = 0xFFu;
+#endif
+    }
+}
+
 uint8_t ppu_cpu_read(uint16_t reg)
 {
     uint8_t ret = 0u;

@@ -98,6 +98,8 @@ Use `load`, which leaves the board running. DSLite's `flash` operation leaves th
 | X | release the latch |
 | Ctrl+L | repaint the whole screen |
 | Ctrl+R | reset the console (like power-cycling the NES); also: hold both LaunchPad buttons S1 + S2 for about 1 s |
+| F5 (or Ctrl+T) | save state |
+| F9 (or Ctrl+Y) | load state |
 
 Opposite directions release each other. Windows only auto-repeats the last key pressed, so use the latches (Q/E) and run lock (L) when you need a direction or B held while pressing another key. The hold timings are `KBD_*` constants in `nes/input.h`.
 
@@ -136,6 +138,11 @@ python tools/capture.py live --reset --seconds 12 --keys "wait:3,tap:enter,wait:
 - `run.sh [frames]` compares per-frame hashes of the framebuffer, RAM and nametables between CPU core variants.
 - `ansi.sh` decodes the terminal output back into a cell grid and checks it against the framebuffer on every frame.
 - `input_test.c` checks the keyboard hold and release timing.
+- Save states: `gcc -O2 -w -DNEW -Istub -I../.. -I. harness.c ppu_host.c -o h_SS.exe`, then `SAVE_AT=300 LOAD_AT=500 ./h_SS.exe 700` saves after frame 300, loads after frame 500 and replays; compare the per-frame lines of both passes (picture hash with the ring offset undone, RAM hash and a hash of all saved state): they must be identical. `CORRUPT=1` flips a payload byte (the load must be refused).
+
+## Save states
+
+F5 saves the whole machine to a slot in FRAM, F9 restores it (the window title shows SAVED, LOADED, NO STATE or OTHER ROM for a few seconds; the picture is untouched except that a load repaints the terminal). The slot is a single one at 0x42800 in upper FRAM, so it survives power-off. It holds the 6502 registers and PC, the 2 KB RAM, the controller shift state, and the PPU's nametables, OAM, palette and registers; the renderer's caches are not saved and are rebuilt on load. Copying goes straight between the live variables and FRAM (`nes/savestate.h`, no RAM buffer); the header carries a magic, a version, a CRC of the ROM and a CRC of the payload, and its valid flag is written last, so a power cut during a save leaves no state rather than a corrupt one. A load with no valid state, or one saved from another ROM, does nothing. The slot is outside the load image, but DSLite's `load` (what `capture.py --reset` uses) wipes it, so a firmware reflash clears the saved state. PuTTY sends F5 and F9 as `ESC [ 1 5 ~` and `ESC [ 2 0 ~` in its default keyboard mode.
 
 ## Layout
 
@@ -146,6 +153,7 @@ nes/bus.c/.h            memory map, controller
 nes/ppu.c/.h            picture-chip state and renderer
 nes/render_ansi.c       ANSI terminal output (display.h interface)
 nes/input.h             input sources and keyboard hold logic
+nes/savestate.h         save state slot in FRAM (F5 / F9)
 drivers/                MSP430 peripheral drivers and LaunchPad board support
 tools/nes2h.py          ROM → nes/rom_data.h
 tools/launch_terminal.ps1, play.bat, make_shortcut.bat   terminal launcher

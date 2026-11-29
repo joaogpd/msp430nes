@@ -157,6 +157,16 @@ Do this after the incremental renderer, which frees the CPU time it needs, and b
 - [ ] Render line by line into a double-buffered line buffer in LEA RAM. There's no room for a framebuffer, and the panel's own memory serves as one.
 - [ ] Fall back to rendering at 2x downscale (128x120 shown as 2x2 blocks) if CPU time is short.
 
+### Save states (done)
+
+One slot in upper FRAM (0x42800, carved out of FRAM2 in the linker file, outside the load image), F5 = save, F9 = load, see README. Notes for whoever touches this next:
+- The MPU makes the code segment (where the slot sits) read/execute only; `ss_save` opens it around the copy through `MPUSAM`. A write without that is silently dropped.
+- The slot must be above 64 KB: FRAM below that is full (payload 4.4 KB). Pointers are 20 bits, so the slot is reached through a constant pointer; the restricted data model only limits direct symbol references.
+- Any new emulation state (mapper registers, APU) must be added to `cpu6502_state`, `nes_bus_state` or `ppu_state`, and `SS_VERSION` bumped.
+- The renderer's framebuffer is a ring (`s_roff`): the bytes of `s_fb` after a load are laid out differently from before, the picture is the same. The host test compares the picture with the ring undone.
+- The host harness's framebuffer was sized for the old 64x60 mode and overflowed (random crashes at -O2); fixed with `FB_SIZE`.
+- DSLite `load` wipes the slot; a BOR (`PMMCTL0 = PMMPW | PMMSWBOR`) and power-off do not (tested).
+
 ### Later
 - [ ] Cartridge types UxROM, CNROM and MMC1 (FRAM holds about 200 KB of ROM).
 - [ ] Cartridge save RAM at `$6000-$7FFF` in FRAM, which keeps saves across power cycles.

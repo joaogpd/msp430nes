@@ -679,6 +679,24 @@ void cpu6502_reset(void)
     s_pcp = set_pc((uint16_t)(RD(0xFFFCu) | HI8(RD(0xFFFDu))));
 }
 
+void cpu6502_state(state_io_t io, bool load)
+{
+    struct { uint8_t a, x, y, sp, p, pad; uint16_t pc; } r;
+    if (!load)
+    {
+        r.a = s_a; r.x = s_x; r.y = s_y; r.sp = s_sp; r.p = get_p(); r.pad = 0u;
+        r.pc = PC16(s_pcp);
+    }
+    io(&r, sizeof(r));
+    if (load)
+    {
+        s_a = r.a; s_x = r.x; s_y = r.y; s_sp = r.sp;
+        set_p(r.p);
+        s_poll_t = 0u; s_poll_e = 0u; s_poll_ok = 0u; s_idle = 0u;
+        s_pcp = set_pc(r.pc);
+    }
+}
+
 void cpu6502_nmi(void)
 {
     enter_irq(0xFFFAu);

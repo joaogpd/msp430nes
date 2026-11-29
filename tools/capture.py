@@ -14,6 +14,7 @@ Both print the window-title stats lines seen (newest last) and write capture/scr
 Key script: comma-separated steps run in order:
   wait:S        pause S seconds
   tap:K         send key K once
+  snap:NAME     write capture/NAME.png, decoded from what has been received so far
   hold:K:S      send K every 30 ms for S seconds (the firmware treats repeats as held)
 Keys: a single character (d, j, k, ...), or enter, space, up, down, left, right, ctrl-l, ctrl-r.
 """
@@ -54,7 +55,8 @@ def _octant_table():
 OCT = _octant_table()
 
 KEYS = {"enter": b"\r", "space": b" ", "up": b"\x1b[A", "down": b"\x1b[B", "right": b"\x1b[C", "left": b"\x1b[D",
-        "ctrl-l": b"\x0c", "ctrl-r": b"\x12"}
+        "ctrl-l": b"\x0c", "ctrl-r": b"\x12",
+        "f5": b"\x1b[15~", "f9": b"\x1b[20~", "ctrl-t": b"\x14", "ctrl-y": b"\x19"}
 
 
 class Screen:
@@ -243,14 +245,14 @@ def write_png(path, px, scale=8):
         f.write(png)
 
 
-def decode_and_report(data, label):
+def decode_and_report(data, label, png_name="screen.png"):
     # Decode from the last full clear (ESC[2J) so the picture is complete without the whole history
     start = data.rfind(b"\x1b[2J")
     scr = Screen()
     scr.feed(data[max(start, 0):])
     titles = [m.decode("utf-8", "replace") for m in re.findall(rb"\x1b\][02];([^\x07\x1b]*)", data)]
     os.makedirs(OUT, exist_ok=True)
-    png = os.path.join(OUT, "screen.png")
+    png = os.path.join(OUT, png_name)
     write_png(png, scr.pixels_hi(), 4)
     with open(os.path.join(OUT, "stats.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(titles) + "\n")
@@ -274,7 +276,7 @@ def find_port():
     return None
 
 
-def run_script(ser, script, stop):
+def run_script(ser, script, stop, data=None, marks=None):
     for step in [s.strip() for s in script.split(",") if s.strip()]:
         if stop.is_set():
             return
@@ -282,6 +284,10 @@ def run_script(ser, script, stop):
         kind = parts[0]
         if kind == "wait":
             time.sleep(float(parts[1]))
+            continue
+        if kind == "snap":      # remember how much has been received: capture/<name>.png is decoded from it
+            if marks is not None:
+                marks[parts[1]] = len(data)
             continue
         key = KEYS.get(parts[1].lower(), parts[1].encode())
         if kind == "tap":
@@ -314,10 +320,11 @@ def live(args):
         sys.exit(f"cannot open {port}: {e}\nIf PuTTY is open, use: python tools/capture.py log")
     data = bytearray()
     stop = threading.Event()
+    marks = {}
     with ser:
         ser.reset_input_buffer()
         ser.write(b"\x0c")                      # Ctrl+L: board clears the terminal and resends every cell
-        worker = threading.Thread(target=run_script, args=(ser, args.keys or "", stop), daemon=True)
+        worker = threading.Thread(target=run_script, args=(ser, args.keys or "", stop, data, marks), daemon=True)
         worker.start()
         end = time.time() + args.seconds
         while time.time() < end:
@@ -327,6 +334,8 @@ def live(args):
     os.makedirs(OUT, exist_ok=True)
     with open(os.path.join(OUT, "live.bin"), "wb") as f:
         f.write(data)
+    for name, n in marks.items():
+        decode_and_report(bytes(data[:n]), f"snap {name}", name + ".png")
     decode_and_report(bytes(data), f"live {port} @ {args.baud}, {args.seconds}s")
 
 

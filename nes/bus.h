@@ -22,6 +22,10 @@ uint8_t nes_bus_read(uint16_t addr);
 void    nes_bus_write(uint16_t addr, uint8_t val);
 
 /* Fast-path data for the CPU core: 2 KB RAM ($0000-$1FFF mirrored), PRG ROM ($8000-$FFFF) */
+/* Save state: io(live, len) copies len bytes of live state to/from the slot (see savestate.h) */
+typedef void (*state_io_t)(void *live, uint16_t len);
+void nes_bus_state(state_io_t io, bool load);
+
 extern uint8_t        nes_ram[2048];
 extern const uint8_t *nes_prg;
 extern uint16_t       nes_prg_mask;
