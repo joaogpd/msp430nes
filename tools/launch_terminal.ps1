@@ -33,6 +33,9 @@ $ErrorActionPreference = "Stop"
 $TermCols = 64
 $TermRows = 32          # 30 picture rows + status/spare lines
 $PuttySessionName = "MSP430 NES"
+$LogDir  = Join-Path (Split-Path $PSScriptRoot -Parent) "capture"
+$LogPath = Join-Path $LogDir "terminal.log"   # raw terminal output for tools/capture.py
+if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
 
 function Find-MspUartPort {
     $devices = Get-CimInstance Win32_PnPEntity -Filter "Name LIKE '%(COM%'" -ErrorAction SilentlyContinue
@@ -75,6 +78,7 @@ function Set-PuttyNesSession([string]$ComPort, [int]$BaudRate) {
         SerialLine   = $ComPort
         LineCodePage = "UTF-8"
         WinTitle     = "NES on MSP430FR5994 ($ComPort)"
+        LogFileName  = $LogPath     # raw session output, read by tools/capture.py
     }
     $dwords = @{
         SerialSpeed        = $BaudRate
@@ -88,6 +92,10 @@ function Set-PuttyNesSession([string]$ComPort, [int]$BaudRate) {
         LocalEdit          = 2      # force off
         WarnOnClose        = 0
         ScrollbackLines    = 0
+        LogType            = 2      # all session output (raw bytes)
+        LogFileClash       = 0      # overwrite the log on each start
+        LogFlush           = 1      # flush often, so the log is current
+        LogHeader          = 0      # no "PuTTY log" header line
     }
     foreach ($k in $strings.Keys) { Set-ItemProperty -Path $key -Name $k -Value $strings[$k] -Type String }
     foreach ($k in $dwords.Keys)  { Set-ItemProperty -Path $key -Name $k -Value $dwords[$k]  -Type DWord }
@@ -153,11 +161,14 @@ function Start-InlineTerminal([string]$ComPort, [int]$BaudRate) {
         $chars = New-Object char[] 4096
         $decoder = [System.Text.Encoding]::UTF8.GetDecoder()   # stateful: keeps partial UTF-8 sequences
         $stdout = [Console]::Out
+        $log = [System.IO.File]::Open($LogPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
 
         while ($true) {
             while ($serial.BytesToRead -gt 0) {
                 $count = $serial.Read($buf, 0, [Math]::Min($buf.Length, $serial.BytesToRead))
                 if ($count -gt 0) {
+                    $log.Write($buf, 0, $count)
+                    $log.Flush()
                     $n = $decoder.GetChars($buf, 0, $count, $chars, 0)
                     if ($n -gt 0) { $stdout.Write($chars, 0, $n) }
                 }
@@ -193,6 +204,7 @@ function Start-InlineTerminal([string]$ComPort, [int]$BaudRate) {
     }
     finally {
         [Console]::TreatControlCAsInput = $prevTreatCtrlC
+        if ($log) { $log.Dispose() }
         if ($serial.IsOpen) { $serial.Close() }
         $serial.Dispose()
         [Console]::Write("$([char]27)[?25h$([char]27)[0m`r`n")

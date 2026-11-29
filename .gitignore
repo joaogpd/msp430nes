@@ -9,6 +9,9 @@ Release/
 tools/roms/*.nes
 nes/rom_data.h
 
+# Terminal logs and captures (tools/capture.py)
+capture/
+
 # Eclipse/CCS per-user state
 .launches/
 tools/host_test/*.exe

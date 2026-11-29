@@ -31,9 +31,12 @@ static char s_title[64];
 #pragma PERSISTENT(s_fb)
 static uint8_t s_fb[DISP_W * DISP_H] = { 0 };
 
+static volatile bool s_repaint;
+
 static bool on_uart_rx(uart_id_t id, uint8_t b, bool err)
 {
     (void)id; (void)err;
+    if (b == 0x0Cu) { s_repaint = true; return true; }   /* Ctrl+L: full repaint */
     kbd_rx(b, timer_cyc_now());
     return true;
 }
@@ -200,6 +203,12 @@ int main(void)
             t_r = timer_cyc_now();
             frame_hint_t hint;
             ppu_frame_hint(&hint);
+            if (s_repaint)
+            {
+                /* Ctrl+L: clear the terminal and resend every cell */
+                s_repaint = false;
+                display_init();
+            }
             display_present(s_fb, &hint);
             st_pcyc +=timer_cyc_now() - t_r;
             st_rend++;

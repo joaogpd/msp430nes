@@ -61,10 +61,10 @@ The generated makefile doesn't track header-only modules such as `nes/input.h`. 
 From CCS (Debug or Run → Load), or from the command line in the project root:
 
 ```powershell
-C:\ti\ccs1250\ccs\ccs_base\DebugServer\bin\DSLite.exe flash -c targetConfigs/MSP430FR5994.ccxml -e -f -v Debug/nes.out
+C:\ti\ccs1250\ccs\ccs_base\DebugServer\bin\DSLite.exe load -c targetConfigs/MSP430FR5994.ccxml -f Debug/nes.out
 ```
 
-Close any CCS debug session first, since it holds the debug probe.
+Use `load`, which leaves the board running. DSLite's `flash` operation leaves the MSP430 halted, so nothing comes out of the UART until you power-cycle. Close any CCS debug session first, since it holds the debug probe.
 
 ## Play
 
@@ -96,6 +96,7 @@ Close any CCS debug session first, since it holds the debug probe.
 | L | run lock (toggles B held) |
 | Q / E | latch Left / Right held |
 | X | release the latch |
+| Ctrl+L | repaint the whole screen |
 
 Opposite directions release each other. Windows only auto-repeats the last key pressed, so use the latches (Q/E) and run lock (L) when you need a direction or B held while pressing another key. The hold timings are `KBD_*` constants in `nes/input.h`.
 
@@ -108,6 +109,24 @@ NES <fps> <speed%> <bytes>B/f <cycles>cyc/op <idle>%idle <pictures>p/s <render>+
 ```
 
 These are emulated frames per second, the speed as a percentage of a real NES's 60 fps, UART bytes per drawn picture, MSP430 cycles per 6502 instruction, the share of emulated cycles skipped as idle loops, pictures per second, and the time to draw and to encode one picture.
+
+## Capturing output
+
+`tools/capture.py` reads the board's terminal output without anyone watching the screen. It prints the title stats and decodes the picture into `capture/screen.png` (gitignored). It needs Python 3 and pyserial (`pip install pyserial`).
+
+**While someone plays:** `play.bat` makes PuTTY (or the inline terminal) log its raw output to `capture/terminal.log`, overwritten on each start. Decode the latest state with:
+
+```powershell
+python tools/capture.py log
+```
+
+**Unattended, with PuTTY closed:** open the port directly, ask the board for a full repaint (Ctrl+L), play a key script and capture:
+
+```powershell
+python tools/capture.py live --seconds 12 --keys "wait:3,tap:enter,wait:3,hold:d:5"
+```
+
+Script steps are `wait:S`, `tap:K` and `hold:K:S` (sends K every 30 ms). Keys are single characters or `enter`, `space`, `up`, `down`, `left`, `right` and `ctrl-l`.
 
 ## PC test harness
 
@@ -129,6 +148,7 @@ nes/input.h             input sources and keyboard hold logic
 drivers/                MSP430 peripheral drivers and LaunchPad board support
 tools/nes2h.py          ROM → nes/rom_data.h
 tools/launch_terminal.ps1, play.bat, make_shortcut.bat   terminal launcher
+tools/capture.py        reads stats and the picture from the UART or the terminal log
 tools/host_test/        PC test harness
 lnk_msp430fr5994.cmd    linker script
 ROADMAP.md              plan, measurements, architecture
