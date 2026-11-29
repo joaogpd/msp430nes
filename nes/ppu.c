@@ -1,5 +1,6 @@
 #include "nes/ppu.h"
 #include "nes/display.h"
+#include "nes/native.h"
 #include <string.h>
 #ifdef PPU_PROF
 #include "drivers/msp430/timer.h"
@@ -83,6 +84,10 @@ static bool     s_w;
 static uint8_t  s_top_xcell;    /* 0..127 across both horizontal nametables */
 static uint8_t  s_top_ycell;    /* 0..119 across both vertical nametables */
 static uint8_t  s_split_xcell;
+#if DISPLAY_NATIVE
+static uint8_t  s_top_x2;       /* same scroll in 2-px cells, 0..255 (native mode) */
+static uint8_t  s_split_x2;
+#endif
 static uint8_t  s_split_row;    /* DISP_H = no split */
 static uint8_t  s_hit_row;      /* row estimate latched at the sprite 0 hit */
 static bool     s_hit;
@@ -99,6 +104,11 @@ static uint16_t mirror_nt(uint16_t addr)
     return (uint16_t)(((table >> 1) << 10) | off);
 }
 
+#if DISPLAY_NATIVE
+/* Picture mode: true = native 256x240 (128 x 60 cells). No initialiser: low FRAM has no room for the C init
+ * record; main() applies DISPLAY_NATIVE_DEFAULT. */
+bool g_native;
+#endif
 static uint8_t s_ntr[2][30];
 static uint8_t s_cmin[2] = { 255u, 255u };
 static uint8_t s_cmax[2];
@@ -176,6 +186,9 @@ static void build_quads(void);
 #if DISPLAY_OCTANTS
 static void build_dots(void);
 #endif
+#if DISPLAY_NATIVE
+static void build_native(void);
+#endif
 
 void ppu_reset(const uint8_t *chr_rom, bool vertical_mirror)
 {
@@ -183,6 +196,9 @@ void ppu_reset(const uint8_t *chr_rom, bool vertical_mirror)
     if (s_chr) { build_quads();
 #if DISPLAY_OCTANTS
         build_dots();
+#endif
+#if DISPLAY_NATIVE
+        build_native();
 #endif
     }
     s_vert_mirror = vertical_mirror;
@@ -198,6 +214,9 @@ void ppu_reset(const uint8_t *chr_rom, bool vertical_mirror)
     s_top_xcell   = 0u;
     s_top_ycell   = 0u;
     s_split_xcell = 0u;
+#if DISPLAY_NATIVE
+    s_top_x2 = 0u; s_split_x2 = 0u;
+#endif
     s_split_row   = DISP_H;
     s_hit_row     = DISP_H;
     s_hit         = false;
@@ -219,6 +238,9 @@ void ppu_state(state_io_t io, bool load)
         s_all_dirty = true;
 #if DISPLAY_OCTANTS
         s_pal_dirty = 0xFFu;
+#endif
+#if DISPLAY_NATIVE
+        s_top_x2 = (uint8_t)(s_top_xcell << 1); s_split_x2 = (uint8_t)(s_split_xcell << 1);
 #endif
     }
 }
@@ -315,6 +337,14 @@ static uint8_t xcell_of(uint16_t t, uint8_t fine_x)
     return (uint8_t)(x >> 2);
 }
 
+#if DISPLAY_NATIVE
+static uint8_t x2_of(uint16_t t, uint8_t fine_x)
+{
+    uint16_t x = (uint16_t)(((t & 0x0400u) >> 2) | ((t & 0x001Fu) << 3) | fine_x);   /* 0..511 */
+    return (uint8_t)(x >> 1);
+}
+#endif
+
 static uint8_t ycell_of(uint16_t t)
 {
     uint16_t coarse = (uint16_t)((t >> 5) & 0x1Fu);
@@ -342,6 +372,9 @@ bool ppu_enter_vblank(void)
     if (s_hit)
     {
         s_split_xcell = xcell_of(s_t, s_fine_x);
+#if DISPLAY_NATIVE
+        s_split_x2    = x2_of(s_t, s_fine_x);
+#endif
         s_split_row   = s_hit_row;
     }
     else
@@ -358,6 +391,9 @@ void ppu_exit_vblank(void)
     s_hit = false;
     /* Pre-render line: v = t when rendering is on; this is the frame's top scroll */
     s_top_xcell = xcell_of(s_t, s_fine_x);
+#if DISPLAY_NATIVE
+    s_top_x2    = x2_of(s_t, s_fine_x);
+#endif
     s_top_ycell = ycell_of(s_t);
     if ((s_mask & 0x18u) != 0u) { s_v = s_t; }
 }
@@ -637,6 +673,9 @@ static bool tile_dirty(uint8_t nt, uint8_t ty, uint8_t lo, uint8_t hi)
     return (s_ntr[p][ty] != 0u) && (s_cmin[p] <= hi) && (s_cmax[p] >= lo);
 }
 
+#if DISPLAY_NATIVE
+#include "nes/ppu_nat.inc"
+#endif
 #if DISPLAY_OCTANTS
 #include "nes/ppu_oct.inc"
 #else

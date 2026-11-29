@@ -29,13 +29,18 @@ param(
     [ValidateSet("auto", "putty", "inline")]
     [string]$Mode = "auto",
 
-    [string]$Port = ""
+    [string]$Port = "",
+
+    # Native 256x240 picture (firmware DISPLAY_NATIVE_DEFAULT 1, or Ctrl+N): 128 x 60 cells, so a 128x62 window with a small font
+    [switch]$Native
 )
 
 $ErrorActionPreference = "Stop"
 
 $TermCols = 64
 $TermRows = 32          # 30 picture rows + status/spare lines
+$FontHeight = 12
+if ($Native) { $TermCols = 128; $TermRows = 62; $FontHeight = 7 }   # 60 picture rows; tune $FontHeight to your screen
 $PuttySessionName = "MSP430 NES"
 # Font with Braille (status bar) and block glyphs; Courier New/Consolas lack Braille. Cascadia Mono ships with Windows Terminal.
 $FontName = "Cascadia Mono PL"   # per-user install of Cascadia Code 2407.24: has the Unicode octants (U+1CD00..)
@@ -111,7 +116,7 @@ function Set-PuttyNesSession([string]$ComPort, [int]$BaudRate) {
         LogFileClash       = 0      # overwrite the log on each start
         LogFlush           = 1      # flush often, so the log is current
         LogHeader          = 0      # no "PuTTY log" header line
-        FontHeight         = 12
+        FontHeight         = $FontHeight
         FontIsBold         = 0
         FontCharSet        = 0
     }
@@ -192,7 +197,9 @@ $PadKeys = @(
 # Keys the pad packets already cover: not forwarded as bytes (ReadKey would double them)
 $GameChars = 'wasdjkWASDJK '
 
-# Windows Terminal profile "NES on MSP430": no scrollback, no padding, so the 64x30 picture fits exactly
+# Windows Terminal profiles "NES on MSP430" and "NES on MSP430 native" (small font, 128x60 picture): no scrollback,
+# no padding, so the picture fits exactly
+$NativeFontSize = 7      # points, Windows Terminal native profile
 function Set-WtFragment {
     $dir = Join-Path $env:LOCALAPPDATA "Microsoft\Windows Terminal\Fragments\msp430nes"
     if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
@@ -206,10 +213,20 @@ function Set-WtFragment {
       "padding": "0",
       "scrollbarState": "hidden",
       "cursorShape": "vintage"
+    },
+    {
+      "name": "NES on MSP430 native",
+      "commandline": "powershell.exe",
+      "historySize": 0,
+      "padding": "0",
+      "scrollbarState": "hidden",
+      "cursorShape": "vintage",
+      "font": { "size": __FONT__ }
     }
   ]
 }
 '@
+    $json = $json.Replace("__FONT__", [string]$NativeFontSize)
     [System.IO.File]::WriteAllText((Join-Path $dir "nes.json"), $json, (New-Object System.Text.UTF8Encoding($false)))
 }
 
@@ -359,7 +376,9 @@ else {
         Write-Host "Opening the inline terminal in Windows Terminal..." -ForegroundColor Green
         $ps = (Get-Process -Id $PID).Path
         Set-WtFragment
-        Start-Process -FilePath $wt.Source -ArgumentList "--size", "64,32", "new-tab", "-p", "`"NES on MSP430`"", "`"$ps`"", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Baud", $Baud, "-Mode", "inline", "-Port", $Port
+        $wtArgs = @("--size", "$TermCols,$TermRows", "new-tab", "-p", $(if ($Native) { "`"NES on MSP430 native`"" } else { "`"NES on MSP430`"" }), "`"$ps`"", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-Baud", $Baud, "-Mode", "inline", "-Port", $Port)
+        if ($Native) { $wtArgs += "-Native" }
+        Start-Process -FilePath $wt.Source -ArgumentList $wtArgs
     }
     else {
         Start-InlineTerminal -ComPort $Port -BaudRate $Baud

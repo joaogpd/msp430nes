@@ -1,4 +1,5 @@
 #include "nes/ppu.c"
+uint8_t g_nat_mem[NAT_MEM_SIZE];
 const uint8_t *host_nt(void) { return s_nt; }
 uint8_t *host_oam(void) { return s_oam; }
 void host_force_full(void) { s_all_dirty = true; }

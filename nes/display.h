@@ -19,6 +19,21 @@
 #define FB_SIZE (DISP_W * DISP_H)
 #endif
 
+/* DISPLAY_NATIVE 1: also compile the native 256x240 mode (nes/native.h): 128x60 cells, one NES pixel per octant
+ * sub-block, scroll in 2-px steps. g_native picks the mode at run time (Ctrl+N toggles); DISPLAY_NATIVE_DEFAULT
+ * is the mode after boot. Needs DISPLAY_OCTANTS. */
+#ifndef DISPLAY_NATIVE
+#define DISPLAY_NATIVE DISPLAY_OCTANTS
+#endif
+#ifndef DISPLAY_NATIVE_DEFAULT
+#define DISPLAY_NATIVE_DEFAULT 0
+#endif
+#if DISPLAY_NATIVE
+extern bool g_native;
+#else
+#define g_native false
+#endif
+
 /* Status bar (rows above the sprite 0 split) as Braille cells: each terminal cell of those rows is 2x4 dots
  * of 2x2 NES pixels, one foreground and one background colour. 0 = off (half blocks only). */
 #ifndef HUD_BRAILLE
@@ -29,9 +44,9 @@
 /* Scroll state of the frame being presented, in 4-px display cells (from ppu_frame_hint) */
 typedef struct
 {
-    uint8_t x_top;       /* 0..127 horizontal scroll for rows < split_row */
+    uint8_t x_top;       /* 0..127 horizontal scroll for rows < split_row (native: 0..255, 2-px cells) */
     uint8_t x_split;     /* horizontal scroll for rows >= split_row */
-    uint8_t split_row;   /* DISP_H = no split (octants: terminal rows, DISP_ROWS = no split) */
+    uint8_t split_row;   /* DISP_H = no split (octants: terminal rows, DISP_ROWS = no split; native: terminal rows, 60 = none) */
     uint8_t y;           /* vertical scroll; a change disables row shifting */
     const uint8_t *dirc; /* octants: DISP_ROWS * DISP_W flags: cells to recompute on top of the plan (sprite spans) */
     const uint8_t *roff; /* octants: per row, ring offset of the framebuffer cells: terminal column c is at (c + roff) & 63 */

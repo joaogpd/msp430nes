@@ -14,16 +14,22 @@
 #include "nes/rom_data.h"
 #include "nes/render_ansi.c"
 
+/* -DNATIVE_TEST: native 256x240 mode (128 x 60 cells) instead of the 128x120 octant mode (64 x 30 cells) */
+#ifdef NATIVE_TEST
+#define PW 128                  /* picture width in cells */
+#define H 60
+#else
+#define PW 64
+#define H 30
+#endif
 #ifndef TERM_W
-#define TERM_W 64               /* terminal width: build with -DTERM_W=100 to check the encoder in a wider terminal */
+#define TERM_W PW               /* terminal width: build with -DTERM_W=100 to check the encoder in a wider terminal */
 #endif
 #define W TERM_W
-#define PW 64                   /* picture width */
-#define H 30
 static uint8_t g_ch[H][W], g_fg[H][W], g_bg[H][W], g_dots[H][W];
 static int lm = 0, rm = W - 1, m69;   /* left/right margins (DECSLRM) once DECLRMM (?69h) is on */
 static int vr, vc, wrap; static uint8_t sfg = 7, sbg = 0;
-static uint8_t g_stream[1 << 16]; static int g_n;
+static uint8_t g_stream[1 << 19]; static int g_n;
 void uart_write_all(uart_id_t id, const void *d, uint16_t n) { memcpy(g_stream + g_n, d, n); g_n += n; }
 bool uart_tx_idle(uart_id_t id) { return true; }
 
@@ -83,6 +89,9 @@ int main(int argc, char **argv)
     int frames = argc > 1 ? atoi(argv[1]) : 3000, step = argc > 2 ? atoi(argv[2]) : 1;
     static int all[8000], scr[8000]; int na = 0, ns = 0; long tot = 0, totscr = 0;
     uint8_t pad_prev = 0;
+#ifdef NATIVE_TEST
+    g_native = true; ppu_native_enter();
+#endif
     nes_bus_init(k_rom_prg, ROM_PRG_SIZE, k_rom_chr, ROM_VERT_MIRROR != 0);
     cpu6502_reset();
     display_init(); decode(g_stream, g_n); g_n = 0;   /* the init string sets the margins */
@@ -103,20 +112,41 @@ int main(int argc, char **argv)
         if (ppu_enter_vblank()) cpu6502_nmi();
         (void)cpu6502_run(2273u);
         if (f % step) continue;
+#ifdef NATIVE_TEST
+        uint8_t *fb = NAT_FB;
+        static uint8_t lf[N_FB_SIZE];
+#else
         static uint8_t fb[FB_SIZE];
+#endif
         ppu_render_frame(fb);
         frame_hint_t h; ppu_frame_hint(&h);
-#if DISPLAY_OCTANTS
+#ifdef NATIVE_TEST
+        for (int y = 0; y < 240; y++) for (int c = 0; c < 128; c++) { int sc = (c + h.roff[y >> 2]) & 127; lf[y * 256 + c * 2] = fb[y * 256 + sc * 2]; lf[y * 256 + c * 2 + 1] = fb[y * 256 + sc * 2 + 1]; }
+#elif DISPLAY_OCTANTS
         static uint8_t lf[FB_SIZE];
         for (int y = 0; y < 120; y++) for (int c = 0; c < 64; c++) { int sc = (c + (h.roff ? h.roff[y >> 2] : 0)) & 63; lf[y * 128 + c * 2] = fb[y * 128 + sc * 2]; lf[y * 128 + c * 2 + 1] = fb[y * 128 + sc * 2 + 1]; }
 #endif
+#ifdef NATIVE_TEST
+        if (getenv("CHECKFULL") && (f % 7) == 0) {   /* the incremental framebuffer must equal a full redraw */
+            static uint8_t lf2[N_FB_SIZE];
+            host_force_full(); ppu_render_frame(fb); ppu_frame_hint(&h);
+            for (int y = 0; y < 240; y++) for (int c = 0; c < 128; c++) { int sc = (c + h.roff[y >> 2]) & 127; lf2[y * 256 + c * 2] = fb[y * 256 + sc * 2]; lf2[y * 256 + c * 2 + 1] = fb[y * 256 + sc * 2 + 1]; }
+            for (int i = 0; i < 61440; i++) if ((lf[i] & 0xBF) != (lf2[i] & 0xBF) && ((lf[i] ^ lf2[i]) & 0x3F)) { if (bad++ < 5) fprintf(stderr, "FB != FULL f%d px %d,%d\n", f, i % 256, i / 256); break; }
+        }
+#endif
         g_n = 0; display_present(fb, &h);
         decode(g_stream, g_n);
+        if (getenv("DUMP")) { FILE *df = fopen(getenv("DUMP"), f == 0 ? "wb" : "ab"); fwrite(g_stream, 1, g_n, df); fclose(df); }   /* whole stream, for tools/capture.py */
         for (int r = 0; r < H; r++) for (int c = PW; c < W; c++)
             if ((g_ch[r][c] != 0 && g_ch[r][c] != ' ') || g_dots[r][c] != 0) { if (bad++ < 5) fprintf(stderr, "JUNK past the picture f%d r%d c%d\n", f, r, c); }
 #if DISPLAY_OCTANTS
         for (int r = 0; r < H; r++) for (int c = 0; c < PW; c++) {
-            uint8_t fg, bg, m; cell_reduce(&lf[r * 4 * 128 + c * 2], &fg, &bg, &m);
+            uint8_t fg, bg, m;
+#ifdef NATIVE_TEST
+            cell_reduce_n(&lf[r * 4 * 256 + c * 2], &fg, &bg, &m);
+#else
+            cell_reduce(&lf[r * 4 * 128 + c * 2], &fg, &bg, &m);
+#endif
             int ok = 1;
             for (int i = 0; i < 8; i++) {
                 uint8_t want = (m >> i) & 1 ? fg : bg, got;
@@ -143,7 +173,12 @@ int main(int argc, char **argv)
             if (!ok && bad++ < 5) fprintf(stderr, "MISMATCH f%d r%d c%d\n", f, r, c);
         }
 #endif
-        if (getenv("FBHASH")) { uint32_t hh = 2166136261u; for (int i = 0; i < (int)sizeof fb; i++) hh = (hh ^ (lf[i] & 63)) * 16777619u; printf("%d %08x" "\n", f, hh); }
+        if (getenv("FBHASH")) { uint32_t hh = 2166136261u; for (int i = 0; i < (int)sizeof lf; i++) hh = (hh ^ (lf[i] & 63)) * 16777619u; printf("%d %08x" "\n", f, hh); }
+#ifdef NAT_COUNT
+        { extern unsigned long g_cnt_draw, g_cnt_spr_rows, g_cnt_spr_px, g_cnt_cell; static unsigned long ad, asr, asp, ac; static int nfr;
+          ad += g_cnt_draw; asr += g_cnt_spr_rows; asp += g_cnt_spr_px; ac += g_cnt_cell; g_cnt_draw = g_cnt_spr_rows = g_cnt_spr_px = g_cnt_cell = 0; nfr++;
+          if (f == frames - 1 || (f + step) >= frames) printf("per picture: bg cells drawn %lu, cells reduced %lu, sprite rows %lu, sprite pixels %lu\n", ad / nfr, ac / nfr, asr / nfr, asp / nfr); }
+#endif
         all[na++] = g_n; tot += g_n;
         if (f > 180 && (h.x_split != last_x)) { scr[ns++] = g_n; totscr += g_n; }
         last_x = h.x_split;

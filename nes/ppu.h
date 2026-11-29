@@ -16,6 +16,9 @@ void    ppu_exit_vblank(void);
 void    ppu_render_frame(uint8_t *fb_64x60);
 void    ppu_frame_hint(frame_hint_t *h);        /* scroll used by the last ppu_render_frame */
 void    ppu_set_sprite0_hit(void);
+#if DISPLAY_NATIVE
+void    ppu_native_enter(void);                 /* call when switching to native mode (clears its renderer state) */
+#endif
 void    ppu_state(state_io_t io, bool load);    /* save state; load forces a full re-render */
 
 /* Temporary profiling (title shows per-picture plan/bg/sprite time in us, and rows drawn full/shifted) */

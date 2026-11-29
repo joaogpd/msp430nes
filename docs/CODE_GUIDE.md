@@ -16,7 +16,7 @@ Line numbers are links to the file (they work on GitHub and in most editors). Th
 6. [The bus: `nes/bus.c`, `nes/bus.h`](#6-the-bus-nesbusc-nesbush)
 7. [The picture chip (PPU) state: `nes/ppu.c`](#7-the-picture-chip-ppu-state-nesppuc)
 8. [The renderer: `nes/ppu_oct.inc`](#8-the-renderer-nesppu_octinc)
-9. [The terminal encoder: `nes/render_ansi.c`, `nes/render_oct.inc`](#9-the-terminal-encoder-nesrender_ansic-nesrender_octinc)
+9. [The terminal encoder: `nes/render_ansi.c`, `nes/render_oct.inc`](#9-the-terminal-encoder-nesrender_ansic-nesrender_octinc), including the native 256x240 mode (9.5)
 10. [Input: `nes/input.h` and the launcher](#10-input-nesinputh-and-the-launcher)
 11. [Save states: `nes/savestate.h`](#11-save-states-nessavestateh)
 12. [Where everything lives in memory](#12-where-everything-lives-in-memory)
@@ -113,7 +113,7 @@ A picture is two calls: `ppu_render_frame(s_fb)` turns PPU state into the frameb
 
 - **60 Hz pacing** ([lines 294–306](../main.c#L294)): if a frame finishes early, the loop waits for the next 1/60 s boundary; if it is late, the deadline is kept, so the shorter frames after a picture frame catch up (up to `MAX_CATCHUP_FRAMES` (3) frames of debt, then the schedule restarts). The old restart-on-any-lateness rule threw away the time saved by non-picture frames and cost about 15% of the speed.
 - **Stats** ([`stats_report`](../main.c#L102)): about once a second, the window title is set with an OSC escape sequence (`ESC ] 0 ; text BEL`). It shows fps, % of real speed, bytes per picture, MSP430 cycles per 6502 instruction, % of time skipped as idle, pictures per second, render + encode time, `e` (emulation ms per frame x10) and `o` (rest of the loop, mostly the pacing wait, ms x10).
-- **Control keys** ([`on_uart_rx`](../main.c#L47), runs in the UART interrupt): Ctrl+L repaint, Ctrl+R reset, Ctrl+T/Ctrl+Y save/load. They only set flags; the loop acts on them at a frame boundary ([lines 208–234](../main.c#L208)), where the machine is in a consistent state.
+- **Control keys** ([`on_uart_rx`](../main.c#L47), runs in the UART interrupt): Ctrl+L repaint, Ctrl+N picture mode (128x120 / native 256x240, section 9.5), Ctrl+R reset, Ctrl+T/Ctrl+Y save/load. They only set flags; the loop acts on them at a frame boundary ([lines 208–234](../main.c#L208)), where the machine is in a consistent state.
 
 ### Boot details worth knowing
 
@@ -413,6 +413,18 @@ Bytes are staged in a 256-byte scratch buffer and handed to `uart_write_all`, wh
 
 ---
 
+### 9.5 Native 256x240 mode: `nes/ppu_nat.inc`, `nes/render_nat.inc`, `nes/native.h`
+
+`DISPLAY_NATIVE` (`nes/display.h`, default on) compiles a second picture mode; the global `g_native` (`nes/ppu.c`) selects it at run time, `DISPLAY_NATIVE_DEFAULT` at boot, and Ctrl+N (`main.c`, handled at a frame boundary: `ppu_native_enter()` + `display_init()`) toggles it. The shared entry points `ppu_render_frame`, `ppu_frame_hint`, `display_init` and `display_present` start with an `if (g_native)` that calls the `_n` version, so the 128x120 path is untouched.
+
+- **Geometry:** a terminal cell is 2x4 NES pixels (one pixel per octant sub-block), 128 columns x 60 rows. The framebuffer is 256x240, one NES colour byte per pixel, as a ring of 128 cells per terminal row (offset `NAT_ROFF`), exactly like the octant mode. A tile is 4x2 cells; `NAT_BGN` has 8 sixteen-bit words per tile (pixel (dx,dy) at bit 2*(dy*2+dx)), built from CHR at boot by `build_native`.
+- **Scroll:** the PPU snapshots the scroll in 2-px cells as well (`s_top_x2`, `s_split_x2`, 0..255); vertical in 4-px rows (`s_top_ycell`, 0..119), and `s_split_row` is already in 4-px rows, i.e. native terminal rows. The plan, shift and dirty-cell logic of section 8.3 carries over; sprite pixels come straight from CHR (no precomputed sprite table), and a sprite touches up to 5 cells across.
+- **Cell flags:** `NAT_FLG`, one byte per cell: bit 0 = redraw (nametable, palette or sprite cell), bit 1 = held sprite pixels at the last render. This replaces the two arrays (`s_dirc`, `s_oldc`) of the octant mode to save 7.5 KB. `NAT_DUSED` = row has bit-0 flags.
+- **Encoder:** `cell_reduce_n` (same reduction as `cell_reduce`, rows 256 bytes apart), `display_present_n` (same diff, shift and ring scheme; previous cells in `NAT_PREV` / `NAT_PREVM`, scratch row in `NAT_NW` / `NAT_NM` because 384 bytes of stack are too much). The init string sets margins 1-128 (`k_init_n`). The safety-net resync walks all 60 rows (one row per 16 pictures; the octant mode only reaches rows 0-15). `move_to` and `emit_ich` use `CUR_W` for the picture width of the current mode.
+- **Memory:** everything big is one block at `0x29D00` (`NAT_MEM`, layout in `native.h`; FB 61,440 + prev 15,360 + prev pattern 7,680 + flags 7,680 + tile table 8,192 + small tables). It is carved out of `FRAM2` in the linker script (memory region `NATRAM`, nothing linked into it), is not initialised (`ppu_native_enter` / `display_init_n` clear what they need) and lies in the MPU's read/execute segment, which `main()` opens for writing once at boot. Host builds use `g_nat_mem[]` (defined in `tools/host_test/ppu_host.c`).
+- **Pitfalls:** on a 16-bit `int`, `r * 1024` overflows for r >= 32: cast to `uint16_t` first. A terminal narrower than 128 columns or shorter than 60 rows breaks the picture. Switching modes changes nothing in the terminal window: use `play.bat native` for the native window size.
+- **Tests:** `tools/host_test/ansi.sh` runs both modes; `ansi_test.c -DNATIVE_TEST` decodes the 128x60 grid and compares every cell with `cell_reduce_n` of the (de-ringed) framebuffer; `CHECKFULL=1` compares the incremental framebuffer with a full redraw; `-DNAT_COUNT` prints the work per picture; `DUMP=file` writes the whole byte stream, which `tools/capture.py` decodes (it reads the mode from the init string).
+
 ## 10. Input: `nes/input.h` and the launcher
 
 **Read:** the header comment of [`nes/input.h`](../nes/input.h#L1), [`kbd_rx`](../nes/input.h#L94), [`kbd_poll`](../nes/input.h#L158); in the launcher, [`Start-InlineTerminal`](../tools/launch_terminal.ps1#L208).
@@ -444,13 +456,14 @@ Sources are combined in `main.c` through a tiny interface, [`input_ops_t`](../ma
 | SRAM ("RAM", `0x1C00`) | 4 KB | NES RAM (2 KB), stack (512 B), the opcode cycle table, small state. About 260 bytes free. |
 | LEA RAM (`0x2C00`) | 4 KB | `.TI.ramfunc`, copied from FRAM at boot: with `CPU_ASM 1` the assembly core's handler table, hot handlers and trampolines (3.3 KB, about 500 B free); with `CPU_ASM 0` the hot C handlers and `next()` (full). |
 | FRAM, lower (`0x4000`–`0xFF7F`) | 48 KB | PRG ROM, constant tables, PERSISTENT data. Nearly full. |
-| FRAM, upper (`0x10000`+) | ~200 KB | Code, CHR ROM, framebuffer, nametables, renderer and encoder state, the 8 KB TX ring, the save slot at `0x42800`. |
+| FRAM, upper (`0x10000`+) | ~200 KB | Code and constants (`FRAM2`, `0x10000..0x29D00`, about 2.7 KB free), the native-mode block (`0x29D00..0x42800`, section 9.5), the save slot at `0x42800`. |
 
 Things to know:
 
 - `#pragma PERSISTENT(x)` places an initialised variable in FRAM, and it keeps its value across resets.
 - `#pragma DATA_ALIGN(x, 256)` aligns RAM and PRG for the CPU's page tricks; [`tools/nes2h.py`](../tools/nes2h.py) emits it for the ROM.
-- The data model is *restricted*: pointers are 20 bits, but single objects must fit in 64 KB.
+- The data model is *restricted*: pointers are 20 bits, but single objects must fit in 64 KB. Writable data cannot be linked above 64 KB (`#pragma PERSISTENT` only fills low FRAM), and the MPU makes upper FRAM read/execute only; the native-mode buffers therefore sit in a block the linker never touches, reached by a constant pointer (section 9.5).
+- Low FRAM is full to the byte: a new `static const` string can break the link (`.cinit` does not fit). Put new constants in `.const_hi` (`#pragma DATA_SECTION(x, ".const_hi")`, placed in FRAM2) and avoid initialised globals (they grow `.cinit`).
 - Check `Debug/nes.map` after a build to see what went where and how much is left.
 
 ---
@@ -461,7 +474,7 @@ Things to know:
 |---|---|---|
 | [`tools/capture.py`](../tools/capture.py) | Talks to the board without a human: `live` opens the COM port, optionally reloads the firmware (`--reset`), plays a key script (`tap:`, `hold:`, `pad:`, `snap:`), captures the output, decodes the title stats, and turns the ANSI stream back into a PNG. `log` does the same from PuTTY's log file. | [`Screen`](../tools/capture.py#L72) is a small VT terminal emulator, a good companion to section 9. |
 | [`tools/host_test/run.sh`](../tools/host_test/run.sh) | Builds the core with gcc and runs SMB on the PC, comparing per-frame hashes of RAM, nametables and framebuffer between the old `switch` core, the new core without idle skip, and the new core. | [`harness.c`](../tools/host_test/harness.c) |
-| [`tools/host_test/ansi.sh`](../tools/host_test/ansi.sh) | Runs the renderer and encoder on the PC, decodes the terminal stream, and checks it equals the framebuffer on every frame. | [`ansi_test.c`](../tools/host_test/ansi_test.c) |
+| [`tools/host_test/ansi.sh`](../tools/host_test/ansi.sh) | Runs the renderer and encoder on the PC (both picture modes), decodes the terminal stream, and checks it equals the framebuffer on every frame. | [`ansi_test.c`](../tools/host_test/ansi_test.c) |
 | [`tools/host_test/input_test.c`](../tools/host_test/input_test.c) | Checks the keyboard hold timing and pad packets. | |
 | [`tools/gen_cpu_asm.py`](../tools/gen_cpu_asm.py) | Generates `nes/cpu6502_asm.asm`, the assembly CPU core (section 5.9). | Its docstring has the register map. |
 | [`tools/cpu_verify.py`](../tools/cpu_verify.py) | Compares the board's `CPU_SELFTEST` output (opcode self-test, per-frame hashes) with the PC harness. | |
@@ -555,4 +568,4 @@ Update this guide in the same commit whenever you:
 
 Then refresh the line links that moved, and the date below.
 
-*Last updated: 2026-11-29, at commit `99af448` (assembly CPU core not yet merged).*
+*Last updated: 2026-11-29, native 256x240 mode added on branch `claude/native-256x240-9e5b6c` (line links not refreshed for it; section 9.5 names functions instead).*

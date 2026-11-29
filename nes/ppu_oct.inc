@@ -124,6 +124,9 @@ static void render_sprites_o(uint8_t *fb)
 
 void ppu_render_frame(uint8_t *fb)
 {
+#if DISPLAY_NATIVE
+    if (g_native) { ppu_render_frame_n(fb); return; }
+#endif
     bool    bg_on  = ((s_mask & 0x08u) != 0u) && (s_chr != NULL);
     bool    spr_on = ((s_mask & 0x10u) != 0u) && (s_chr != NULL);
     uint8_t ctrl_k = (uint8_t)(s_ctrl & 0x38u);
@@ -359,6 +362,9 @@ void ppu_render_frame(uint8_t *fb)
 
 void ppu_frame_hint(frame_hint_t *h)
 {
+#if DISPLAY_NATIVE
+    if (g_native) { ppu_frame_hint_n(h); return; }
+#endif
     h->x_top     = s_top_xcell;
     h->x_split   = s_split_xcell;
     h->split_row = s_l_sr;

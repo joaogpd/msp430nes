@@ -12,6 +12,7 @@
 #include "nes/ppu.h"
 #include "nes/bus.h"
 #include "nes/display.h"
+#include "nes/native.h"
 #include "nes/input.h"
 #include "nes/savestate.h"
 #include "nes/rom_data.h"
@@ -45,6 +46,7 @@ static char s_title[64];
 static uint8_t s_fb[FB_SIZE] = { 0 };
 
 static volatile bool s_repaint;
+static volatile bool s_native_toggle;   /* Ctrl+N: switch between the 128x120 and the native 256x240 picture */
 static volatile bool s_reset;      /* Ctrl+R, or S1+S2 held: power-cycle the emulated console */
 
 static volatile uint16_t s_rx_errors;   /* RX framing/overrun errors since boot */
@@ -54,6 +56,7 @@ static bool on_uart_rx(uart_id_t id, uint8_t b, bool err)
     (void)id;
     if (err) { s_rx_errors++; return false; }            /* framing/overrun: drop the byte */
     if (b == 0x0Cu) { s_repaint = true; return true; }   /* Ctrl+L: full repaint */
+    if (b == 0x0Eu) { s_native_toggle = true; return true; }   /* Ctrl+N: picture mode */
     if (b == 0x12u) { s_reset = true; return true; }     /* Ctrl+R: reset the console */
     if (b == 0x14u) { s_kbd_cmd = KCMD_SAVE; return true; }   /* Ctrl+T: save state (fallback for F5) */
     if (b == 0x19u) { s_kbd_cmd = KCMD_LOAD; return true; }   /* Ctrl+Y: load state (fallback for F9) */
@@ -74,6 +77,12 @@ static uint8_t src_launchpad(void)
 /* Controller sources, OR'd together. Add GPIO buttons / NES pad here. */
 static const input_ops_t k_inputs[] = { { src_uart_kbd }, { src_launchpad } };
 
+#if DISPLAY_NATIVE
+#pragma DATA_SECTION(k_msg_nat, ".const_hi")
+static const char k_msg_nat[] = "NATIVE 256x240";
+#pragma DATA_SECTION(k_msg_oct, ".const_hi")
+static const char k_msg_oct[] = "128x120";
+#endif
 static const char *s_msg;           /* save state feedback, shown in the title for a few seconds */
 static uint8_t     s_msg_n;
 
@@ -282,7 +291,15 @@ int main(void)
     (void)uart_init(UART_A0, &u_cfg);
     __enable_interrupt();
 
+#if DISPLAY_NATIVE
+    g_native = (DISPLAY_NATIVE_DEFAULT != 0);
+    /* The native picture's buffers (nes/native.h) are in the MPU's read/execute segment: make it writable for good */
+    MPUCTL0 = MPUPW | MPUENA; MPUSAM |= 0x0200u; MPUCTL0 = MPUPW | MPUENA; MPUCTL0_H = 0u;
+#endif
     nes_bus_init(k_rom_prg, ROM_PRG_SIZE, k_rom_chr, ROM_VERT_MIRROR != 0);
+#if DISPLAY_NATIVE
+    if (g_native) { ppu_native_enter(); }
+#endif
     display_init();
 
     cpu6502_reset();
@@ -326,6 +343,20 @@ int main(void)
             deadline = timer_cyc_now();
         }
 
+#if DISPLAY_NATIVE
+        if (s_native_toggle)    /* full repaint in the other picture mode */
+        {
+            s_native_toggle = false;
+            g_native = !g_native;
+            if (g_native) { ppu_native_enter(); }
+            display_init();
+            s_repaint = false;
+            s_msg = g_native ? k_msg_nat : k_msg_oct;
+            s_msg_n = 3u;
+            gap = 0u;
+            deadline = timer_cyc_now();
+        }
+#endif
         if (s_kbd_cmd != 0u)
         {
             uint8_t cmd = s_kbd_cmd;
@@ -386,7 +417,12 @@ int main(void)
             uint32_t t_r = timer_cyc_now();
             uint32_t t_r0 = t_r;
             board_led1_toggle();
-            ppu_render_frame(s_fb);
+#if DISPLAY_NATIVE
+            uint8_t *fbp = g_native ? NAT_FB : s_fb;
+#else
+            uint8_t *fbp = s_fb;
+#endif
+            ppu_render_frame(fbp);
             st_rcyc += timer_cyc_now() - t_r;
             t_r = timer_cyc_now();
             frame_hint_t hint;
@@ -397,7 +433,7 @@ int main(void)
                 s_repaint = false;
                 display_init();
             }
-            display_present(s_fb, &hint);
+            display_present(fbp, &hint);
             uint32_t t_e = timer_cyc_now();
             st_pcyc += t_e - t_r;
             st_rend++;

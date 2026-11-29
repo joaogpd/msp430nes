@@ -14,6 +14,7 @@ Work in progress. Mapper 0 (NROM) games only; tested with one game so far.
 |---|---|
 | CPU | hand-written MSP430X assembly core (`nes/cpu6502_asm.asm`, about 30 MSP430 cycles per 6502 instruction) with the 6502 registers kept in MSP430 registers; a few rare opcodes fall back to the C core (`nes/cpu6502.c`), which can also be selected as a whole with `CPU_ASM 0` in `nes/cpu_config.h`; unofficial opcodes are NOPs of the right length |
 | Picture | incremental (only changed rows are redrawn): background with scroll (in 4-pixel steps) and a status-bar split at sprite 0, sprites (8×8 and 8×16, flips, priority) at 2-pixel resolution. Each terminal cell is a Unicode octant (2×4 dots of 2×2 NES pixels, the two most frequent colours of the cell; the other dots snap to the nearer), 256-colour palette. `DISPLAY_OCTANTS 0` in `nes/display.h` goes back to half blocks (64×60, Braille status bar). Glyph table: `tools/gen_octants.py` -> `nes/octants.h` |
+| Native mode | `DISPLAY_NATIVE` (nes/display.h): the full NES picture, 256×240 pixels in 128×60 terminal cells (one pixel per octant sub-block, 2 colours per 2×4-pixel cell, background scroll in 2-pixel steps, sprites at pixel resolution). **Ctrl+N** switches between it and the 128×120 picture at run time (full repaint); `DISPLAY_NATIVE_DEFAULT` picks the mode at boot. Needs a 128×62 terminal with a small font: `play.bat native`. See [ROADMAP.md](ROADMAP.md) (Phase 7) for the cost. |
 | Output | only changed cells are sent; rows are shifted with Delete/Insert Character when the playfield scrolls |
 | Input | keyboard over UART with hold timing and toggle keys; LaunchPad buttons S1 = Start, S2 = A |
 | Sound | not yet (planned, see [ROADMAP.md](ROADMAP.md)) |
@@ -73,7 +74,7 @@ Use `load`, which leaves the board running. DSLite's `flash` operation leaves th
 .\play.bat
 ```
 
-`play.bat` prefers the FTDI port (VID 0403) at 1000000 baud, else the LaunchPad's own COM port at 115200 (with a warning: the firmware's `UART_BAUD` must match). `tools/capture.py` picks the same way (`--port`, `--baud` override). **If Windows Terminal (`wt`) is installed**, it opens the **inline terminal** (PowerShell, `tools/launch_terminal.ps1`) in Windows Terminal; **otherwise it opens PuTTY**, because the classic Windows console can't draw the octant characters the picture uses. Force either with `play.bat inline` or `play.bat putty`. In Windows Terminal, select the "Cascadia Mono PL" font in the profile if the picture shows boxes. The inline terminal reads the real keyboard state about 60 times a second (only while its window has focus) and sends it to the board as pad packets, so held and simultaneous keys (run + jump, Right + A) are exact and need no auto-repeat tuning. In Windows Terminal it opens a window of exactly 64×32 cells using the profile "NES on MSP430" (written to a Windows Terminal settings fragment under `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\msp430nes`: no scrollback, no padding); there is no banner line, the title shows the key help. The encoder never relies on autowrap and never leaves cells past column 64, so a wider terminal only shows a blank margin (the firmware sets left/right margins 1-64, `ESC[?69h ESC[1;64s`, so scrolling stays inside the picture where the terminal supports them; where it does not, scrolled rows can leave a coloured stripe at the far right edge). PuTTY is still available and works as before (the firmware infers held keys from auto-repeat, see below):
+`play.bat` prefers the FTDI port (VID 0403) at 1000000 baud, else the LaunchPad's own COM port at 115200 (with a warning: the firmware's `UART_BAUD` must match). `tools/capture.py` picks the same way (`--port`, `--baud` override). **If Windows Terminal (`wt`) is installed**, it opens the **inline terminal** (PowerShell, `tools/launch_terminal.ps1`) in Windows Terminal; **otherwise it opens PuTTY**, because the classic Windows console can't draw the octant characters the picture uses. Force either with `play.bat inline` or `play.bat putty`. Add `native` (`play.bat native`, or `launch_terminal.ps1 -Native`) for the native 256×240 picture: a 128×62 window and a 7-point font (the Windows Terminal profile "NES on MSP430 native", PuTTY `FontHeight` 7); tune `$FontHeight` / `$NativeFontSize` in `tools/launch_terminal.ps1` to your screen. In Windows Terminal, select the "Cascadia Mono PL" font in the profile if the picture shows boxes. The inline terminal reads the real keyboard state about 60 times a second (only while its window has focus) and sends it to the board as pad packets, so held and simultaneous keys (run + jump, Right + A) are exact and need no auto-repeat tuning. In Windows Terminal it opens a window of exactly 64×32 cells using the profile "NES on MSP430" (written to a Windows Terminal settings fragment under `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\msp430nes`: no scrollback, no padding); there is no banner line, the title shows the key help. The encoder never relies on autowrap and never leaves cells past column 64, so a wider terminal only shows a blank margin (the firmware sets left/right margins 1-64, `ESC[?69h ESC[1;64s`, so scrolling stays inside the picture where the terminal supports them; where it does not, scrolled rows can leave a coloured stripe at the far right edge). PuTTY is still available and works as before (the firmware infers held keys from auto-repeat, see below):
 
 ```powershell
 .\play.bat putty
@@ -100,6 +101,7 @@ The picture uses Unicode octants (U+1CD00..), so the terminal needs the **Cascad
 | Q / E | latch Left / Right held |
 | X | release the latch |
 | Ctrl+L | repaint the whole screen |
+| Ctrl+N | switch the picture between 128×120 and native 256×240 (full repaint; the window keeps its size, so start with `play.bat native` for the native size) |
 | Ctrl+R | reset the console (like power-cycling the NES); also: hold both LaunchPad buttons S1 + S2 for about 1 s |
 | F5 (or Ctrl+T) | save state |
 | F9 (or Ctrl+Y) | load state |
@@ -161,6 +163,7 @@ nes/cpu_config.h        CPU_ASM (assembly or C core), CPU_SELFTEST (board self-t
 nes/bus.c/.h            memory map, controller
 nes/ppu.c/.h            picture-chip state and renderer
 nes/render_ansi.c       ANSI terminal output (display.h interface)
+nes/ppu_nat.inc, render_nat.inc, native.h   native 256x240 mode: renderer, encoder, FRAM buffers
 nes/input.h             input sources and keyboard hold logic
 nes/savestate.h         save state slot in FRAM (F5 / F9)
 drivers/                MSP430 peripheral drivers and LaunchPad board support

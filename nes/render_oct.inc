@@ -1,6 +1,10 @@
 /* Octant encoder (included by render_ansi.c when DISPLAY_OCTANTS). The framebuffer is 128x120 dots (NES palette
  * index per dot); a terminal cell is 2x4 dots, drawn as a space or an octant glyph in two colours. */
 #define DOT_W 128u
+#if DISPLAY_NATIVE
+static void display_init_n(void);
+static void display_present_n(const uint8_t *fb, const frame_hint_t *hint);
+#endif
 #ifdef PPU_PROF
 #include "drivers/msp430/timer.h"
 uint32_t disp_prof_red;
@@ -128,6 +132,9 @@ static void emit_oct(uint8_t fg, uint8_t bg, uint8_t mask)
 
 void display_init(void)
 {
+#if DISPLAY_NATIVE
+    if (g_native) { display_init_n(); return; }
+#endif
     memset(s_prev, 0xFF, sizeof(s_prev));
     memset(s_prev_m, 0xFF, sizeof(s_prev_m));
     memset(s_poff, 0, sizeof(s_poff));
@@ -153,6 +160,9 @@ static int8_t row_shift(uint8_t r, const frame_hint_t *h)
 
 void display_present(const uint8_t *fb, const frame_hint_t *hint)
 {
+#if DISPLAY_NATIVE
+    if (g_native) { display_present_n(fb, hint); return; }
+#endif
     uint8_t  r, c;
     uint16_t nw[DISP_W];
     uint8_t  nm[DISP_W];

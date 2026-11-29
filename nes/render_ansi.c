@@ -1,4 +1,5 @@
 #include "nes/display.h"
+#include "nes/native.h"
 #include "drivers/msp430/uart.h"
 #include <string.h>
 
@@ -46,6 +47,12 @@ static uint8_t      s_frame_n;
 static uint16_t     s_pos;
 
 #define MAX_SHIFT 16
+
+#if DISPLAY_NATIVE
+#define CUR_W (g_native ? N_W : DISP_W)    /* terminal columns of the picture in the current mode */
+#else
+#define CUR_W DISP_W
+#endif
 
 static void send(uint16_t n)
 {
@@ -99,8 +106,8 @@ static void move_to(uint8_t r, uint8_t c, bool will_print)
 
     if (r == s_cr)
     {
-        if ((c == s_cc) && (s_cc < DISP_W)) { return; }
-        if ((c > s_cc) && (s_cc < DISP_W))
+        if ((c == s_cc) && (s_cc < CUR_W)) { return; }
+        if ((c > s_cc) && (s_cc < CUR_W))
         {
             uint8_t g = (uint8_t)(c - s_cc);
             uint8_t cost = (uint8_t)(3u + ((g > 1u) ? digits(g) : 0u));
@@ -141,7 +148,7 @@ static void move_to(uint8_t r, uint8_t c, bool will_print)
  * so nothing is pushed past column DISP_W when the terminal is wider than the picture. */
 static void emit_ich(uint8_t r, uint8_t n)
 {
-    move_to(r, (uint8_t)(DISP_W - n), false);
+    move_to(r, (uint8_t)(CUR_W - n), false);
     emit_csi_n(n, 'P');
     emit('\r');
     emit_csi_n(n, '@');
@@ -171,6 +178,9 @@ static void emit_sgr(bool has_fg, uint8_t fg, bool has_bg, uint8_t bg)
 #if DISPLAY_OCTANTS
 #include "nes/octants.h"
 #include "nes/render_oct.inc"
+#if DISPLAY_NATIVE
+#include "nes/render_nat.inc"
+#endif
 #else
 static void emit_cell_char(uint8_t t, uint8_t b)
 {
