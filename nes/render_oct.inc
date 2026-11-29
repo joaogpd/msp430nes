@@ -1,9 +1,16 @@
 /* Octant encoder (included by render_ansi.c when DISPLAY_OCTANTS). The framebuffer is 128x120 dots (NES palette
  * index per dot); a terminal cell is 2x4 dots, drawn as a space or an octant glyph in two colours. */
 #define DOT_W 128u
+#ifdef PPU_PROF
+#include "drivers/msp430/timer.h"
+uint32_t disp_prof_red;
+uint16_t disp_prof_cells, disp_prof_rows, disp_prof_fast, disp_prof_emit;
+#endif
 
 #pragma PERSISTENT(s_prev_m)
 static uint8_t s_prev_m[DISP_W * DISP_ROWS] = { 0 };    /* octant pattern last sent per cell (0xFF = unknown) */
+#pragma PERSISTENT(s_poff)
+static uint8_t s_poff[DISP_ROWS] = { 0 };               /* prev ring offset: terminal column c is at (c + s_poff[r]) & 63 */
 static bool    s_force;                                 /* compute every row, whatever the hint says */
 
 /* Reduce the 2x4 dots at p to (fg, bg, pattern) in xterm/ANSI colours; bit i of the pattern = dot i (row-major)
@@ -123,6 +130,7 @@ void display_init(void)
 {
     memset(s_prev, 0xFF, sizeof(s_prev));
     memset(s_prev_m, 0xFF, sizeof(s_prev_m));
+    memset(s_poff, 0, sizeof(s_poff));
     const char *init = "\x1b[0m\x1b[2J\x1b[H\x1b[?25l";
     uart_write_all(UART_A0, init, (uint16_t)strlen(init));
     s_cur_fg = 0xFFu; s_cur_bg = 0xFFu;
@@ -158,58 +166,95 @@ void display_present(const uint8_t *fb, const frame_hint_t *hint)
     for (r = 0u; r < DISP_ROWS; r++)
     {
         const uint8_t *fr = &fb[(uint16_t)r * (4u * DOT_W)];
+        uint8_t   ro = (hint != 0 && hint->roff != 0) ? hint->roff[r] : 0u;
+        uint8_t   po = s_poff[r];
         uint16_t *pw = &s_prev[(uint16_t)((uint16_t)r * DISP_W)];
         uint8_t  *pm = &s_prev_m[(uint16_t)((uint16_t)r * DISP_W)];
         uint8_t   n0 = 0u;
         int8_t    d  = 0;
 
-        if (r == resync_row) { memset(pw, 0xFF, DISP_W * 2u); memset(pm, 0xFF, DISP_W); }
-        else if (!s_force && (hint != 0) && (hint->plan != 0) && (hint->plan[r] == 0)) { continue; }
+        if (r == resync_row) { memset(pw, 0xFF, DISP_W * 2u); memset(pm, 0xFF, DISP_W); po = 0u; s_poff[r] = 0u; }
         if (can_shift) { d = row_shift(r, hint); }
 
-        if ((d != 0) && !s_force && (r != resync_row) && (hint->plan != 0) && (hint->plan[r] == d))
+        if (!s_force && (r != resync_row) && (hint != 0) && (hint->plan != 0))
         {
-            /* Pure scroll of this row (nothing else changed in it): the terminal shifts the old cells, and only the
-             * |d| cells that scroll in are computed and sent. */
-            uint8_t n  = (uint8_t)((d > 0) ? d : -d);
-            uint8_t c0 = (d > 0) ? (uint8_t)(DISP_W - n) : 0u;
-            flush_if_needed();
-            move_to(r, 0u, false);
-            if (d > 0)
+            int8_t pl = hint->plan[r];
+            if ((pl == 0) && (hint->dused[r] == 0u)) { continue; }
+            if ((pl == 0) || ((d != 0) && (pl == d)))
             {
-                emit_csi_n(n, 'P');
-                memmove(pw, pw + n, (size_t)(DISP_W - n) * 2u);
-                memmove(pm, pm + n, (size_t)(DISP_W - n));
+                /* Nothing but a pure scroll and sprite cells changed in this row: the terminal shifts the old cells,
+                 * only the |d| cells that scroll in and the flagged cells are computed and sent. */
+#ifdef PPU_PROF
+                uint32_t tp0 = timer_cyc_now();
+#endif
+                const uint8_t *fl = &hint->dirc[(uint16_t)r * DISP_W];
+                uint8_t n  = (uint8_t)((pl > 0) ? pl : -pl);
+                uint8_t c0 = (pl > 0) ? (uint8_t)(DISP_W - n) : 0u;
+                if (pl != 0)
+                {
+                    flush_if_needed();
+                    move_to(r, 0u, false);
+                    emit_csi_n(n, (pl > 0) ? 'P' : '@');
+                    po = (uint8_t)((uint8_t)(po + (uint8_t)pl) & 63u);   /* the old cells slide along; no data moves */
+                    s_poff[r] = po;
+                    for (c = c0; c < (uint8_t)(c0 + n); c++) { pw[(uint8_t)(c + po) & 63u] = 0xFFFFu; pm[(uint8_t)(c + po) & 63u] = 0xFFu; }
+                }
+                {
+                    bool scan = (hint->dused[r] != 0u);   /* only sprite / tile rows have flags to look at */
+                    uint8_t cend = scan ? (uint8_t)DISP_W : (uint8_t)(c0 + n);
+                    for (c = scan ? 0u : c0; c < cend; c++)
+                {
+                    uint8_t fg, bg, m;
+                    uint8_t pi = (uint8_t)(c + po) & 63u;
+                    if (scan && (fl[c] == 0u) && ((uint8_t)(c - c0) >= n)) { continue; }
+#ifdef PPU_PROF
+                    disp_prof_cells++;
+#endif
+                    cell_reduce(&fr[((uint8_t)(c + ro) & 63u) << 1], &fg, &bg, &m);
+                    {
+                        uint16_t w = (uint16_t)(fg | ((uint16_t)bg << 8));
+                        if ((pw[pi] == w) && (pm[pi] == m)) { continue; }
+                        pw[pi] = w;
+                        pm[pi] = m;
+                    }
+                    flush_if_needed();
+                    move_to(r, c, true);
+                    emit_oct(fg, bg, m);
+                }
+                }
+#ifdef PPU_PROF
+                disp_prof_fast = (uint16_t)(disp_prof_fast + (uint16_t)((timer_cyc_now() - tp0) / 16u / 8u));
+#endif
+                continue;
             }
-            else
-            {
-                emit_csi_n(n, '@');
-                memmove(pw + n, pw, (size_t)(DISP_W - n) * 2u);
-                memmove(pm + n, pm, (size_t)(DISP_W - n));
-            }
-            for (c = c0; c < (uint8_t)(c0 + n); c++)
-            {
-                uint8_t fg, bg, m;
-                cell_reduce(&fr[c << 1], &fg, &bg, &m);
-                pw[c] = (uint16_t)(fg | ((uint16_t)bg << 8));
-                pm[c] = m;
-                flush_if_needed();
-                move_to(r, c, true);
-                emit_oct(fg, bg, m);
-            }
-            continue;
+        }
+
+        if (po != 0u)    /* back to plain column order before the generic path */
+        {
+            for (c = 0u; c < DISP_W; c++) { nw[c] = pw[(uint8_t)(c + po) & 63u]; nm[c] = pm[(uint8_t)(c + po) & 63u]; }
+            for (c = 0u; c < DISP_W; c++) { pw[c] = nw[c]; pm[c] = nm[c]; }
+            s_poff[r] = 0u;
         }
 
         for (c = 0u; c < DISP_W; c++)
         {
             uint8_t fg, bg, m;
-            cell_reduce(&fr[c << 1], &fg, &bg, &m);
+#ifdef PPU_PROF
+            uint32_t tq = timer_cyc_now();
+#endif
+            cell_reduce(&fr[((uint8_t)(c + ro) & 63u) << 1], &fg, &bg, &m);
+#ifdef PPU_PROF
+            disp_prof_red += timer_cyc_now() - tq; disp_prof_cells++;
+#endif
             nw[c] = (uint16_t)(fg | ((uint16_t)bg << 8));
             nm[c] = m;
             n0 += (uint8_t)((pw[c] != nw[c]) || (pm[c] != m));
         }
 
         if (n0 == 0u) { continue; }
+#ifdef PPU_PROF
+        disp_prof_rows++;
+#endif
 
         if ((d != 0) && (n0 > 2u))
         {
@@ -254,10 +299,18 @@ void display_present(const uint8_t *fb, const frame_hint_t *hint)
             pm[c] = nm[c];
             flush_if_needed();
             move_to(r, c, true);
+#ifdef PPU_PROF
+            disp_prof_emit++;
+#endif
             emit_oct((uint8_t)w, (uint8_t)(w >> 8), nm[c]);
         }
     }
 
+#ifdef PPU_PROF
+    { uint32_t ts = timer_cyc_now();
+    if (s_pos > 0u) { send(s_pos); }
+    disp_prof_emit = (uint16_t)(disp_prof_emit + (uint16_t)((timer_cyc_now() - ts) / 16u / 8u)); s_pos = 0u; }
+#endif
     s_force = false;
     if (hint != 0) { s_hint = *hint; s_have_hint = true; } else { s_have_hint = false; }
     if (s_pos > 0u) { send(s_pos); }

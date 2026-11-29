@@ -4,8 +4,24 @@
  * tile rows; sprites sit at dot (2-px) resolution. */
 #define DOT_W 128u
 #define DOT_H 120u
+#ifdef PPU_PROF
+uint16_t ppu_why[6];
+#endif
 
-static void draw_cells_o(uint8_t *o, uint8_t xbase, uint8_t c0, uint8_t c1, uint8_t yt, const uint16_t *tab)
+/* Sprite column flags (FRAM): s_oldc = cells that held sprite pixels at the last render, s_dirc = cells to restore
+ * and redraw this render (old sprite cells, moved with the scroll, plus the new sprite cells) in rows that are not
+ * redrawn completely; s_dused = row has dirc flags. Sprite rows are no longer redrawn whole. */
+#pragma PERSISTENT(s_oldc)
+static uint8_t s_oldc[DISP_ROWS][DISP_W] = { { 0 } };
+#pragma PERSISTENT(s_dirc)
+static uint8_t s_dirc[DISP_ROWS][DISP_W] = { { 0 } };
+static uint8_t s_dused[DISP_ROWS];
+/* Horizontal ring offset of each framebuffer row: a scroll moves no data, it only changes this and redraws the
+ * cells that scroll in (terminal column c of row r is at dot column 2 * ((c + s_roff[r]) & 63)). */
+#pragma PERSISTENT(s_roff)
+static uint8_t s_roff[DISP_ROWS] = { 0 };
+
+static void draw_cells_o(uint8_t *o, uint8_t off, uint8_t xbase, uint8_t c0, uint8_t c1, uint8_t yt, const uint16_t *tab)
 {
     uint8_t  nt_y  = (yt >= 30u) ? 2u : 0u;
     uint8_t  ty    = (nt_y != 0u) ? (uint8_t)(yt - 30u) : yt;
@@ -31,7 +47,7 @@ static void draw_cells_o(uint8_t *o, uint8_t xbase, uint8_t c0, uint8_t c1, uint
             tb = (uint16_t)((s_bgt + tile) << 1);
         }
         d = tab[tb + (xc & 1u)];
-        p = o + (c << 1);
+        p = o + (((uint8_t)(c + off) & 63u) << 1);
         if (d == 0u)    /* flat half tile: background colour 0 everywhere */
         {
             uint16_t v = (uint16_t)(cl[0] * 0x0101u);
@@ -86,15 +102,20 @@ static void render_sprites_o(uint8_t *fb)
                 uint8_t  y  = (uint8_t)(py + (t << 2) + dy);
                 uint8_t  sr = vflip ? (uint8_t)(3u - dy) : dy;
                 uint8_t *row;
+                uint8_t  ro;
                 if (y >= DOT_H) { break; }
                 row = &fb[(uint16_t)y * DOT_W];
+                ro  = s_roff[y >> 2];
                 for (dx = 0u; dx < 4u; dx++)
                 {
                     uint8_t x = (uint8_t)(px + dx);
                     uint8_t c = (uint8_t)((sd >> (((uint8_t)(sr << 2) | (hflip ? (uint8_t)(3u - dx) : dx)) << 1)) & 3u);
                     if ((c == 0u) || (x >= DOT_W)) { continue; }
-                    if (behind && ((row[x] & FB_BG_OPAQUE) != 0u)) { continue; }
-                    row[x] = (uint8_t)(col[c] | (row[x] & FB_BG_OPAQUE));
+                    {
+                        uint8_t *dp = &row[(uint8_t)((((uint8_t)(x >> 1) + ro) & 63u) << 1) | (x & 1u)];
+                        if (behind && ((*dp & FB_BG_OPAQUE) != 0u)) { continue; }
+                        *dp = (uint8_t)(col[c] | (*dp & FB_BG_OPAQUE));
+                    }
                 }
             }
         }
@@ -111,8 +132,15 @@ void ppu_render_frame(uint8_t *fb)
     uint8_t ytop   = (uint8_t)(s_top_ycell >> 1);
     bool    all    = s_all_dirty || (fb != s_l_fb) || (ctrl_k != s_l_ctrl) || (mask_k != s_l_mask) ||
                      (ytop != s_l_y) || (split != s_l_sr);
+#ifdef PPU_PROF
+    ppu_why[0] += s_all_dirty; ppu_why[1] += (fb != s_l_fb); ppu_why[2] += (ctrl_k != s_l_ctrl); ppu_why[3] += (mask_k != s_l_mask);
+    ppu_why[4] += (ytop != s_l_y); ppu_why[5] += (split != s_l_sr);
+#endif
     uint8_t n, r, k;
     uint8_t bg_col = (uint8_t)(s_pal[0] & 0x3Fu);
+#ifdef PPU_PROF
+    uint32_t t0 = timer_cyc_now();
+#endif
 
     for (n = 0u; n < 4u; n++) { s_ntb[n] = mirror_nt((uint16_t)(0x2000u + ((uint16_t)n << 10))); }
     s_bgt = (s_ctrl & 0x10u) ? 256u : 0u;
@@ -145,12 +173,7 @@ void ppu_render_frame(uint8_t *fb)
                 uint8_t reg  = (r < split) ? 0u : 1u;
                 uint8_t nt_y = (yt >= 30u) ? 2u : 0u;
                 uint8_t ty   = (nt_y != 0u) ? (uint8_t)(yt - 30u) : yt;
-                if (tile_dirty(nt_y, ty, lo[reg][0], hi[reg][0]) ||
-                    tile_dirty((uint8_t)(nt_y | 1u), ty, lo[reg][1], hi[reg][1]))
-                {
-                    pl = PLAN_FULL;
-                }
-                else
+                (void)nt_y; (void)ty;
                 {
                     uint8_t xn = (reg == 0u) ? s_top_xcell : s_split_xcell;
                     uint8_t xo = (r < s_l_sr) ? s_l_xt : s_l_xs;
@@ -166,29 +189,102 @@ void ppu_render_frame(uint8_t *fb)
         }
     }
 
-    /* Terminal rows holding sprites now or at the last render are redrawn */
+    /* Sprite cell flags: where the last render's sprites went (moved by the scroll) and where the new ones are */
+    for (r = 0u; r < DISP_ROWS; r++)
     {
-        int8_t i;
-        for (r = 0u; r < DISP_ROWS; r++) { if (s_spr_rows[r] != 0u) { s_plan[r] = PLAN_FULL; } }
-        memset(s_spr_rows, 0, sizeof(s_spr_rows));
-        if (spr_on)
+        if (s_dused[r] != 0u) { memset(s_dirc[r], 0, DISP_W); s_dused[r] = 0u; }
+        if (bg_on && (s_plan[r] != PLAN_FULL))
         {
-            uint8_t h = ((s_ctrl & 0x20u) != 0u) ? 8u : 4u;   /* dot rows */
-            for (i = 0; i < 64; i++)
+            /* Nametable tiles written since the last render: flag the cells that show them */
+            uint8_t yt = (uint8_t)(ytop + r);
+            uint8_t nt_y, ty, p0, p1;
+            if (yt >= 60u) { yt = (uint8_t)(yt - 60u); }
+            nt_y = (yt >= 30u) ? 2u : 0u;
+            ty   = (nt_y != 0u) ? (uint8_t)(yt - 30u) : yt;
+            p0   = (uint8_t)(s_ntb[nt_y] >> 10);
+            p1   = (uint8_t)(s_ntb[nt_y | 1u] >> 10);
+            uint8_t xb = (r < split) ? s_top_xcell : s_split_xcell;
+            uint8_t nh;
+            for (nh = 0u; nh < 2u; nh++)     /* nametable halves side by side */
             {
-                uint8_t sy = s_oam[(uint8_t)(i << 2)];
-                uint8_t y0, y1;
-                if (sy >= 239u) { continue; }
-                y0 = (uint8_t)((uint16_t)(sy + 1u) >> 1);
-                y1 = (uint8_t)(y0 + h - 1u);
-                for (k = (uint8_t)(y0 >> 2); (k <= (uint8_t)(y1 >> 2)) && (k < DISP_ROWS); k++)
+                uint8_t p = (nh != 0u) ? p1 : p0;
+                uint8_t tx;
+                if (s_ntr[p][ty] == 0u) { continue; }
+                for (tx = s_cmin[p]; (tx <= s_cmax[p]) && (tx < 32u); tx++)
                 {
-                    s_spr_rows[k] = 1u; s_plan[k] = PLAN_FULL;
+                    uint8_t c = (uint8_t)(((uint8_t)((nh << 6) + (tx << 1)) - xb) & 0x7Fu);
+                    if (c < DISP_W) { s_dirc[r][c] = 1u; s_dused[r] = 1u; }
+                    c = (uint8_t)((c + 1u) & 0x7Fu);
+                    if (c < DISP_W) { s_dirc[r][c] = 1u; s_dused[r] = 1u; }
+                }
+            }
+            if (s_pal_dirty != 0u)
+            {
+                uint8_t c, xc = xb;
+                bool    pal_hit = false;
+                for (c = 0u; c < DISP_W; c++)
+                {
+                    uint8_t tx = (uint8_t)((xc & 0x3Fu) >> 1);
+                    if (((xc & 1u) == 0u) || (c == 0u))
+                    {
+                        uint16_t base = s_ntb[nt_y | (uint8_t)(xc >> 6)];
+                        uint8_t  attr = s_nt[base + 0x03C0u + ((uint16_t)(ty >> 2) << 3) + (tx >> 2)];
+                        pal_hit = ((s_pal_dirty >> ((attr >> (((ty & 2u) << 1) | (tx & 2u))) & 3u)) & 1u) != 0u;
+                    }
+                    if (pal_hit) { s_dirc[r][c] = 1u; s_dused[r] = 1u; }
+                    xc = (uint8_t)((xc + 1u) & 0x7Fu);
+                }
+            }
+        }
+        if (s_spr_rows[r] != 0u)
+        {
+            if (s_plan[r] != PLAN_FULL)
+            {
+                uint8_t c;
+                for (c = 0u; c < DISP_W; c++)
+                {
+                    if (s_oldc[r][c] != 0u)
+                    {
+                        int16_t nc = (int16_t)((int16_t)c - (int16_t)s_plan[r]);
+                        if ((nc >= 0) && (nc < (int16_t)DISP_W)) { s_dirc[r][nc] = 1u; s_dused[r] = 1u; }
+                    }
+                }
+            }
+            memset(s_oldc[r], 0, DISP_W);
+            s_spr_rows[r] = 0u;
+        }
+    }
+    if (spr_on)
+    {
+        uint8_t h = ((s_ctrl & 0x20u) != 0u) ? 8u : 4u;   /* dot rows */
+        int8_t  i;
+        for (i = 0; i < 64; i++)
+        {
+            uint8_t sy = s_oam[(uint8_t)(i << 2)];
+            uint8_t px, y0, y1, c0, c1, c;
+            if (sy >= 239u) { continue; }
+            px = (uint8_t)(s_oam[(uint8_t)((i << 2) + 3)] >> 1);
+            y0 = (uint8_t)((uint16_t)(sy + 1u) >> 1);
+            y1 = (uint8_t)(y0 + h - 1u);
+            c0 = (uint8_t)(px >> 1);
+            c1 = (uint8_t)((uint8_t)(px + 3u) >> 1);
+            if (c1 >= DISP_W) { c1 = DISP_W - 1u; }
+            for (k = (uint8_t)(y0 >> 2); (k <= (uint8_t)(y1 >> 2)) && (k < DISP_ROWS); k++)
+            {
+                s_spr_rows[k] = 1u;
+                for (c = c0; c <= c1; c++)
+                {
+                    s_oldc[k][c] = 1u;
+                    if (s_plan[k] != PLAN_FULL) { s_dirc[k][c] = 1u; s_dused[k] = 1u; }
                 }
             }
         }
     }
 
+#ifdef PPU_PROF
+    uint32_t t1 = timer_cyc_now();
+    ppu_prof_plan += t1 - t0;
+#endif
     /* Background */
     for (r = 0u; r < DISP_ROWS; r++)
     {
@@ -198,33 +294,54 @@ void ppu_render_frame(uint8_t *fb)
         uint8_t *out = &fb[(uint16_t)r * (4u * DOT_W)];
         const uint16_t *tab = ((r < split) && (split < DISP_ROWS)) ? s_bgd[1] : s_bgd[0];
         if (yt >= 60u) { yt = (uint8_t)(yt - 60u); }
-        if (pl == 0) { continue; }
+        if ((pl == 0) && (s_dused[r] == 0u)) { continue; }
         if (!bg_on)
         {
             memset(out, bg_col, 4u * DOT_W);
         }
         else if (pl == PLAN_FULL)
         {
-            draw_cells_o(out, xb, 0u, DISP_W - 1u, yt, tab);
+            draw_cells_o(out, s_roff[r], xb, 0u, DISP_W - 1u, yt, tab);
+#ifdef PPU_PROF
+            ppu_prof_full++;
+#endif
         }
         else
         {
-            uint8_t m = (uint8_t)((pl > 0) ? pl : -pl);
-            for (k = 0u; k < 4u; k++)
+            if (pl != 0)
             {
-                uint8_t *q = out + (uint16_t)k * DOT_W;
-                uint8_t  nw = (uint8_t)((DOT_W / 2u) - m);        /* words kept */
-                uint16_t *w = (uint16_t *)q;
-                uint8_t  j;
-                if (pl > 0) { for (j = 0u; j < nw; j++) { w[j] = w[j + m]; } }
-                else        { for (j = nw; j-- > 0u; ) { w[j + m] = w[j]; } }
+                uint8_t m = (uint8_t)((pl > 0) ? pl : -pl);
+                s_roff[r] = (uint8_t)((uint8_t)(s_roff[r] + (uint8_t)pl) & 63u);
+#ifdef PPU_PROF
+                ppu_prof_shift++;
+#endif
+                if (pl > 0) { draw_cells_o(out, s_roff[r], xb, (uint8_t)(DISP_W - m), DISP_W - 1u, yt, tab); }
+                else        { draw_cells_o(out, s_roff[r], xb, 0u, (uint8_t)(m - 1u), yt, tab); }
             }
-            if (pl > 0) { draw_cells_o(out, xb, (uint8_t)(DISP_W - m), DISP_W - 1u, yt, tab); }
-            else        { draw_cells_o(out, xb, 0u, (uint8_t)(m - 1u), yt, tab); }
+            if (s_dused[r] != 0u)    /* restore the background where sprites were (runs of flagged cells) */
+            {
+                uint8_t c = 0u;
+                while (c < DISP_W)
+                {
+                    uint8_t c0;
+                    if (s_dirc[r][c] == 0u) { c++; continue; }
+                    c0 = c;
+                    while ((c < DISP_W) && (s_dirc[r][c] != 0u)) { c++; }
+                    draw_cells_o(out, s_roff[r], xb, c0, (uint8_t)(c - 1u), yt, tab);
+                }
+            }
         }
     }
 
+#ifdef PPU_PROF
+    uint32_t t2 = timer_cyc_now();
+    ppu_prof_bg += t2 - t1;
+#endif
     if (spr_on) { render_sprites_o(fb); }
+#ifdef PPU_PROF
+    ppu_prof_spr += timer_cyc_now() - t2;
+    ppu_prof_n++;
+#endif
 
     s_l_xt      = s_top_xcell;
     s_l_xs      = s_split_xcell;
@@ -234,6 +351,7 @@ void ppu_render_frame(uint8_t *fb)
     s_l_mask    = mask_k;
     s_l_fb      = fb;
     s_all_dirty = false;
+    s_pal_dirty = 0u;
     memset(s_ntr, 0, sizeof(s_ntr));
     s_cmin[0] = s_cmin[1] = 255u;
     s_cmax[0] = s_cmax[1] = 0u;
@@ -246,6 +364,9 @@ void ppu_frame_hint(frame_hint_t *h)
     h->split_row = s_l_sr;
     h->y         = s_l_y;
     h->plan      = s_plan;
+    h->dirc      = &s_dirc[0][0];
+    h->dused     = s_dused;
+    h->roff      = s_roff;
     h->hud_rows  = 0u;
     h->hud_dots  = 0;
     h->hud_col   = 0;

@@ -33,6 +33,9 @@ typedef struct
     uint8_t x_split;     /* horizontal scroll for rows >= split_row */
     uint8_t split_row;   /* DISP_H = no split (octants: terminal rows, DISP_ROWS = no split) */
     uint8_t y;           /* vertical scroll; a change disables row shifting */
+    const uint8_t *dirc; /* octants: DISP_ROWS * DISP_W flags: cells to recompute on top of the plan (sprite spans) */
+    const uint8_t *roff; /* octants: per row, ring offset of the framebuffer cells: terminal column c is at (c + roff) & 63 */
+    const uint8_t *dused;/* octants: per row, any dirc flag set */
     const int8_t *plan;  /* octants: per terminal row, 0 = not touched since the last present (shift or redraw otherwise) */
     uint8_t hud_rows;    /* terminal rows (from the top) drawn as Braille cells, 0 = none */
     const uint8_t  *hud_dots;   /* hud_rows * DISP_W Braille dot bytes (0 = plain cell from the picture) */

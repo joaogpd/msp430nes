@@ -100,11 +100,15 @@ int main(int argc, char **argv)
         static uint8_t fb[FB_SIZE];
         ppu_render_frame(fb);
         frame_hint_t h; ppu_frame_hint(&h);
+#if DISPLAY_OCTANTS
+        static uint8_t lf[FB_SIZE];
+        for (int y = 0; y < 120; y++) for (int c = 0; c < 64; c++) { int sc = (c + (h.roff ? h.roff[y >> 2] : 0)) & 63; lf[y * 128 + c * 2] = fb[y * 128 + sc * 2]; lf[y * 128 + c * 2 + 1] = fb[y * 128 + sc * 2 + 1]; }
+#endif
         g_n = 0; display_present(fb, &h);
         decode(g_stream, g_n);
 #if DISPLAY_OCTANTS
         for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
-            uint8_t fg, bg, m; cell_reduce(&fb[r * 4 * 128 + c * 2], &fg, &bg, &m);
+            uint8_t fg, bg, m; cell_reduce(&lf[r * 4 * 128 + c * 2], &fg, &bg, &m);
             int ok = 1;
             for (int i = 0; i < 8; i++) {
                 uint8_t want = (m >> i) & 1 ? fg : bg, got;
@@ -131,6 +135,7 @@ int main(int argc, char **argv)
             if (!ok && bad++ < 5) fprintf(stderr, "MISMATCH f%d r%d c%d\n", f, r, c);
         }
 #endif
+        if (getenv("FBHASH")) { uint32_t hh = 2166136261u; for (int i = 0; i < (int)sizeof fb; i++) hh = (hh ^ (lf[i] & 63)) * 16777619u; printf("%d %08x" "\n", f, hh); }
         all[na++] = g_n; tot += g_n;
         if (f > 180 && (h.x_split != last_x)) { scr[ns++] = g_n; totscr += g_n; }
         last_x = h.x_split;

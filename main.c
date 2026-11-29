@@ -116,6 +116,8 @@ static void stats_report(uint32_t elapsed, uint16_t frames, uint16_t rendered,
     pos = put_dec(pos, (rendered != 0u) ? (pres_cyc / rendered / (MCLK_HZ / 1000u)) : 0u);
     pos = put_str(pos, "ms");
 #ifdef PPU_PROF
+    extern uint32_t disp_prof_red;
+    extern uint16_t disp_prof_cells, disp_prof_rows, disp_prof_fast, disp_prof_emit;
     if (ppu_prof_n != 0u)
     {
         pos = put_str(pos, " pl");
@@ -128,6 +130,18 @@ static void stats_report(uint32_t elapsed, uint16_t frames, uint16_t rendered,
         pos = put_dec(pos, ppu_prof_full / ppu_prof_n);
         pos = put_str(pos, " s");
         pos = put_dec(pos, ppu_prof_shift / ppu_prof_n);
+        pos = put_str(pos, " red");
+        pos = put_dec(pos, disp_prof_red / ppu_prof_n / 16u);
+        pos = put_str(pos, "us c");
+        pos = put_dec(pos, disp_prof_cells / ppu_prof_n);
+        pos = put_str(pos, " r");
+        pos = put_dec(pos, disp_prof_rows / ppu_prof_n);
+        pos = put_str(pos, " fs");
+        pos = put_dec(pos, disp_prof_fast / ppu_prof_n);
+        pos = put_str(pos, " e");
+        pos = put_dec(pos, disp_prof_emit / ppu_prof_n);
+        { extern uint16_t ppu_why[6]; uint8_t q; for (q = 0u; q < 6u; q++) { pos = put_str(pos, " w"); pos = put_dec(pos, ppu_why[q]); ppu_why[q] = 0u; } }
+        disp_prof_red = 0u; disp_prof_cells = disp_prof_rows = disp_prof_fast = disp_prof_emit = 0u;
     }
     ppu_prof_plan = ppu_prof_bg = ppu_prof_spr = 0u;
     ppu_prof_full = ppu_prof_shift = ppu_prof_n = 0u;

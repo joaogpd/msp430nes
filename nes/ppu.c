@@ -103,6 +103,9 @@ static uint8_t s_ntr[2][30];
 static uint8_t s_cmin[2] = { 255u, 255u };
 static uint8_t s_cmax[2];
 static bool    s_all_dirty = true;
+#if DISPLAY_OCTANTS
+static uint8_t s_pal_dirty;    /* bit per background palette whose colours changed (backdrop changes redraw everything) */
+#endif
 static void nt_dirty(uint16_t phys);
 
 static uint8_t ppu_vram_read(uint16_t addr)
@@ -128,7 +131,17 @@ static void ppu_vram_write(uint16_t addr, uint8_t v)
     uint8_t p = (uint8_t)(addr & 0x1Fu);
     if ((p & 0x13u) == 0x10u) { p &= 0x0Fu; }
     v &= 0x3Fu;
-    if (s_pal[p] != v) { s_pal[p] = v; s_all_dirty = true; }
+    if (s_pal[p] != v)
+    {
+        s_pal[p] = v;
+#if DISPLAY_OCTANTS
+        /* sprites are redrawn every render; entries 4, 8, 12 are never shown; only the backdrop affects every cell */
+        if (p == 0u) { s_all_dirty = true; }
+        else if ((p < 16u) && ((p & 3u) != 0u)) { s_pal_dirty |= (uint8_t)(1u << (p >> 2)); }
+#else
+        s_all_dirty = true;
+#endif
+    }
 }
 
 /* Dirty tracking for the incremental renderer. Nametable writes mark the tile
@@ -865,6 +878,9 @@ void ppu_frame_hint(frame_hint_t *h)
     h->split_row = s_split_row;
     h->y         = s_top_ycell;
     h->plan      = 0;
+    h->dirc      = 0;
+    h->dused     = 0;
+    h->roff      = 0;
 #if HUD_BRAILLE
     h->hud_rows  = s_hud_rows;
     h->hud_dots  = s_hud_dots;
