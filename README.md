@@ -146,6 +146,10 @@ python tools/capture.py live --reset --seconds 12 --keys "wait:3,tap:enter,wait:
 
 F5 saves the whole machine to a slot in FRAM, F9 restores it (the window title shows SAVED, LOADED, NO STATE or OTHER ROM for a few seconds; the picture is untouched except that a load repaints the terminal). The slot is a single one at 0x42800 in upper FRAM, so it survives power-off. It holds the 6502 registers and PC, the 2 KB RAM, the controller shift state, and the PPU's nametables, OAM, palette and registers; the renderer's caches are not saved and are rebuilt on load. Copying goes straight between the live variables and FRAM (`nes/savestate.h`, no RAM buffer); the header carries a magic, a version, a CRC of the ROM and a CRC of the payload, and its valid flag is written last, so a power cut during a save leaves no state rather than a corrupt one. A load with no valid state, or one saved from another ROM, does nothing. The slot is outside the load image, but DSLite's `load` (what `capture.py --reset` uses) wipes it, so a firmware reflash clears the saved state. PuTTY sends F5 and F9 as `ESC [ 1 5 ~` and `ESC [ 2 0 ~` in its default keyboard mode.
 
+## Understanding the code
+
+[docs/CODE_GUIDE.md](docs/CODE_GUIDE.md) explains how the emulator works, section by section (frame loop, CPU core, bus, PPU, renderer, terminal encoder, input, save states, memory layout), with a suggested reading order, links to the code and external references.
+
 ## Layout
 
 ```
@@ -163,4 +167,5 @@ tools/capture.py        reads stats and the picture from the UART or the termina
 tools/host_test/        PC test harness
 lnk_msp430fr5994.cmd    linker script
 ROADMAP.md              plan, measurements, architecture
+docs/CODE_GUIDE.md      how the code works and what to read
 ```

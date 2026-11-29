@@ -32,7 +32,7 @@ Line numbers are links to the file (they work on GitHub and in most editors). Th
 
 A real NES has two main chips: the **CPU** (a 6502 variant called the 2A03), which runs the game's code, and the **PPU** (picture processing unit), which turns tile and sprite data into a 256×240 picture. The game talks to the PPU only by writing a handful of registers at addresses `$2000`–`$2007`.
 
-This emulator runs the CPU instruction by instruction on the MSP430, keeps the PPU's *state* (its registers and memory), and, a few dozen times a second, turns that state into a picture and sends it as text to a terminal:
+This emulator runs the CPU instruction by instruction on the MSP430, keeps the PPU's *state* (its registers and memory), and, up to about 30 times a second, turns that state into a picture and sends it as text to a terminal:
 
 ```
                     ┌──────────── MSP430FR5994 ────────────────────────────────────┐
@@ -60,7 +60,7 @@ Three ideas carry most of the design:
 
 | Resource | Amount | Consequence |
 |---|---|---|
-| CPU clock | 16 MHz | A real NES CPU runs about 1.79 M cycles/s. The budget is about 9 MSP430 cycles per 6502 cycle, or about 28 per 6502 instruction, with nothing left for graphics. The emulator is at about 51 per instruction, so idle skipping and cheap graphics matter. |
+| CPU clock | 16 MHz | A real NES CPU runs about 1.79 M cycles/s, so full speed allows about 9 MSP430 cycles per 6502 cycle, or about 28 per 6502 instruction, with nothing left over for graphics. The emulator needs about 51 per instruction; it reaches 75–95% speed only because it skips the game's idle loops and keeps graphics cheap. |
 | SRAM | 8 KB (4 KB RAM + 4 KB LEA RAM) | The NES's own 2 KB RAM alone takes a quarter. Almost everything else (nametables, framebuffer, tables, buffers) lives in FRAM. |
 | FRAM | 256 KB, non-volatile, 1 wait state at 16 MHz | Fast enough to use as RAM, slower than SRAM. It keeps its contents without power, which makes save states easy. |
 | UART | 115200 baud ≈ 11.5 KB/s | At 20 pictures/s that is about 570 bytes per picture, so the output has to be heavily compressed (diffed). |
@@ -187,13 +187,13 @@ Handlers marked `#pragma CODE_SECTION(..., ".TI.ramfunc")` are copied at boot fr
 
 ### 5.8 Interrupts and the run
 
-[`cpu6502_nmi()`](../nes/cpu6502.c#L700) and [`enter_irq()`](../nes/cpu6502.c#L656) push the return address and flags and jump to the vector at `$FFFA`. They are called by `main.c` between runs, never in the middle of one. [`cpu6502_run()`](../nes/cpu6502.c#L711) loads the budget into R4, starts the chain with `dispatch()`, saves `pc` when it returns, and accounts for idle-skipped cycles.
+[`cpu6502_nmi()`](../nes/cpu6502.c#L700) and [`enter_irq()`](../nes/cpu6502.c#L656) push the return address and flags, set the interrupt-disable flag, and jump through the vector at `$FFFA` (NMI) or `$FFFE` (IRQ). They are called by `main.c` between runs, never in the middle of one. [`cpu6502_run()`](../nes/cpu6502.c#L711) loads the budget into R4, starts the chain with `dispatch()`, saves `pc` when it returns, and accounts for idle-skipped cycles.
 
 ---
 
 ## 6. The bus: `nes/bus.c`, `nes/bus.h`
 
-**Read:** [`nes/bus.h`](../nes/bus.h) (the inline fast path) and [`nes_bus_read`/`nes_bus_write`](../nes/bus.c#L44).
+**Read:** [`nes/bus.h`](../nes/bus.h) (the inline fast path) and [`nes_bus_read`/`nes_bus_write`](../nes/bus.c#L42).
 
 The NES CPU sees a 64 KB address space:
 
@@ -206,9 +206,9 @@ The NES CPU sees a 64 KB address space:
 | `$4000–$4017` (rest) | Sound (APU) | ignored: no sound yet |
 | `$8000–$FFFF` | Program ROM (PRG) | `nes_prg`, in FRAM |
 
-The common cases (RAM, ROM) never reach `bus.c`: [`nes_bus_read_fast`](../nes/bus.h#L31) and the CPU's own macros handle them inline.
+The common cases (RAM, ROM) never reach `bus.c`: [`nes_bus_read_fast`](../nes/bus.h#L33) and the CPU's own macros handle them inline.
 
-**The controller** ([lines 57–63](../nes/bus.c#L57)) behaves like the real hardware: a write of 1 then 0 to `$4016` latches the 8 button bits, then each read returns the next bit (A, B, Select, Start, Up, Down, Left, Right). After 8 reads it returns 1s.
+**The controller** ([read at line 52](../nes/bus.c#L52), [write at line 87](../nes/bus.c#L87)) behaves like the real hardware: a write of 1 then 0 to `$4016` latches the 8 button bits, then each read returns the next bit (A, B, Select, Start, Up, Down, Left, Right). After 8 reads it returns 1s.
 
 **OAM DMA** halts the real CPU for 513 cycles. The bus records that in `s_stall`, and the CPU charges it after the write ([`io_write`](../nes/cpu6502.c#L153)).
 
@@ -343,7 +343,7 @@ A terminal understands text plus *escape sequences* (commands starting with the 
 | `ESC [ 2 J`, `ESC [ ? 25 l` | clear the screen, hide the cursor | `display_init` |
 | `ESC ] 0 ; text BEL` | set the window title | stats |
 
-Each cell is one character drawn in two colours: a **space** (one colour), or an **octant**, a Unicode character showing 2×4 sub-blocks, each in the foreground or background colour. Unicode 16 added octants (U+1CD00 onwards); 26 of the 256 patterns reuse older block characters such as `▀` or `▌`. [`tools/gen_octants.py`](../tools/gen_octants.py) builds the full pattern-to-UTF-8 table from Unicode's data into [`nes/octants.h`](../nes/octants.h). The font must contain these characters; that's why the project needs "Cascadia Mono PL".
+Each cell is one character drawn in two colours: a **space** (one colour), or an **octant**, a Unicode character showing 2×4 sub-blocks, each in the foreground or background colour. Unicode 16 added octants (U+1CD00 onwards). Of the 256 possible patterns, 230 are new octant characters, 22 reuse older block characters such as `▀`, `▌` or the quadrants, and the 4 single-dot patterns have no character in the generated table, so they are drawn as the nearest two-dot pattern instead. [`tools/gen_octants.py`](../tools/gen_octants.py) builds the full pattern-to-UTF-8 table from Unicode's data into [`nes/octants.h`](../nes/octants.h). The font must contain these characters; that's why the project needs "Cascadia Mono PL".
 
 ### 9.2 From 8 dots to one character
 
@@ -388,7 +388,7 @@ Sources are combined in `main.c` through a tiny interface, [`input_ops_t`](../ma
 
 ## 11. Save states: `nes/savestate.h`
 
-**Read:** the header comment, [`ss_save`](../nes/savestate.h#L112), [`ss_load`](../nes/savestate.h#L121), and the three `*_state` functions they call ([`cpu6502_state`](../nes/cpu6502.c#L682), [`nes_bus_state`](../nes/bus.c#L95), [`ppu_state`](../nes/ppu.c#L208)).
+**Read:** the header comment, [`ss_save`](../nes/savestate.h#L112), [`ss_load`](../nes/savestate.h#L121), and the three `*_state` functions they call ([`cpu6502_state`](../nes/cpu6502.c#L682), [`nes_bus_state`](../nes/bus.c#L94), [`ppu_state`](../nes/ppu.c#L208)).
 
 - **What's saved:** everything needed to resume exactly: CPU registers and PC, the 2 KB RAM, the controller state, nametables, OAM, palette and all PPU registers. The renderer's caches are not saved; a load forces a full redraw and terminal repaint.
 - **No RAM buffer:** each module copies its state through an `io` callback straight between its live variables and the FRAM slot (`ss_io_save` / `ss_io_load`).
@@ -482,7 +482,7 @@ The workflow every change follows: **PC harness first** (exact, fast), **then th
   - [PPU OAM](https://www.nesdev.org/wiki/PPU_OAM),
   - [Standard controller](https://www.nesdev.org/wiki/Standard_controller),
   - [iNES format](https://www.nesdev.org/wiki/INES).
-- A 6502 instruction reference with flags and cycle counts, such as the [6502.org tutorials and references](http://www.6502.org/tutorials/) or the [NESdev 6502 instructions page](https://www.nesdev.org/wiki/Instruction_reference).
+- A 6502 instruction reference with flags and cycle counts, such as those linked from [6502.org's tutorials page](http://www.6502.org/tutorials/).
 
 **MSP430** (TI documents; search the document numbers on ti.com):
 - *MSP430FR5994 datasheet* (SLASE54): memory map, clock limits, FRAM wait states.
@@ -511,4 +511,4 @@ Update this guide in the same commit whenever you:
 
 Then refresh the line links that moved, and the date below.
 
-*Last updated: 2026-11-29, at commit `1e13fb2` (assembly CPU core not yet merged).*
+*Last updated: 2026-11-29, at commit `99af448` (assembly CPU core not yet merged).*
