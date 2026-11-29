@@ -33,6 +33,8 @@ $ErrorActionPreference = "Stop"
 $TermCols = 64
 $TermRows = 32          # 30 picture rows + status/spare lines
 $PuttySessionName = "MSP430 NES"
+# Font with Braille (status bar) and block glyphs; Courier New/Consolas lack Braille. Cascadia Mono ships with Windows Terminal.
+$FontName = "Cascadia Mono"
 $LogDir  = Join-Path (Split-Path $PSScriptRoot -Parent) "capture"
 $LogPath = Join-Path $LogDir "terminal.log"   # raw terminal output for tools/capture.py
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }
@@ -79,6 +81,7 @@ function Set-PuttyNesSession([string]$ComPort, [int]$BaudRate) {
         LineCodePage = "UTF-8"
         WinTitle     = "NES on MSP430FR5994 ($ComPort)"
         LogFileName  = $LogPath     # raw session output, read by tools/capture.py
+        Font         = $FontName    # needs Braille (status bar) and block glyphs
     }
     $dwords = @{
         SerialSpeed        = $BaudRate
@@ -96,6 +99,9 @@ function Set-PuttyNesSession([string]$ComPort, [int]$BaudRate) {
         LogFileClash       = 0      # overwrite the log on each start
         LogFlush           = 1      # flush often, so the log is current
         LogHeader          = 0      # no "PuTTY log" header line
+        FontHeight         = 12
+        FontIsBold         = 0
+        FontCharSet        = 0
     }
     foreach ($k in $strings.Keys) { Set-ItemProperty -Path $key -Name $k -Value $strings[$k] -Type String }
     foreach ($k in $dwords.Keys)  { Set-ItemProperty -Path $key -Name $k -Value $dwords[$k]  -Type DWord }

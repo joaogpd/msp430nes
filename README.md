@@ -72,7 +72,7 @@ Use `load`, which leaves the board running. DSLite's `flash` operation leaves th
 .\play.bat
 ```
 
-`play.bat` finds the LaunchPad's COM port and opens PuTTY with a 64×32, UTF-8 session at 115200 baud. It falls back to a built-in PowerShell terminal if PuTTY isn't installed. Options:
+`play.bat` finds the LaunchPad's COM port and opens PuTTY with a 64×32, UTF-8 session at 115200 baud. The session uses the Cascadia Mono font (installed with Windows Terminal), because the status bar needs Braille glyphs that Courier New and Consolas don't have. With another font, set `HUD_BRAILLE 0` in `nes/display.h`. It falls back to a built-in PowerShell terminal if PuTTY isn't installed. Options:
 
 ```powershell
 .\play.bat inline
