@@ -1,0 +1,162 @@
+# NES on MSP430FR5994: roadmap
+
+**Goal:** the most playable NES emulator possible on an MSP430FR5994 with no PC-side software.
+- **Display now:** PuTTY over UART, using ANSI half-block cells.
+- **Display later:** an SPI LCD.
+- **Input:** the keyboard over UART (PuTTY) for now; GPIO buttons when the screen arrives.
+
+Performance figures below are estimates until Phase 0's counters measure them.
+
+---
+
+## Architecture
+
+```
+ +------------------- core (display-agnostic) -------------------+
+ |  cpu6502  <->  bus  <->  ppu_state (regs, NT, OAM, palette)    |
+ |                           |  dirty-tile bitmap                 |
+ |                           |  split log: scroll/ctrl at sprite 0|
+ +---------------------------+------------------------------------+
+                             v
+            renderer (incremental, resolution set by backend)
+            emits spans of NES palette indices + a scroll hint
+                             v
+        +--------------------+---------------------+
+        | display_ops_t                            |
+        |  PuTTY backend   (now)  64x60, 16 colours|
+        |  LCD backend     (later) 256x240 / 2x    |
+        +--------------------+---------------------+
+                             v
+              transport: UART (+DMA) | SPI (+DMA)
+
+ input_ops_t:  UART keys (hold heuristic) | GPIO buttons (later) | LaunchPad S1/S2  -> OR'd into pad byte
+```
+
+### Contracts
+
+```c
+typedef struct {
+    int8_t  scroll_dx;     /* playfield shift since the last presented frame, in backend pixels */
+    uint8_t split_y;       /* first scrolled row (below the status bar); 0 = no split */
+    bool    full_redraw;   /* palette change, nametable swap, mode change... */
+} frame_hint_t;
+
+typedef struct {
+    uint16_t w, h;                                   /* backend resolution in pixels */
+    bool (*ready)(void);                             /* false = still sending the last frame, so skip this one */
+    void (*begin)(const frame_hint_t *hint);
+    void (*span)(uint16_t y, uint16_t x, uint16_t n, const uint8_t *nes_idx);
+    void (*end)(void);
+} display_ops_t;
+
+typedef struct {
+    uint8_t (*poll)(void);                           /* NES_BTN_* bitmask, sampled once per frame */
+} input_ops_t;
+```
+
+Each backend uses the scroll hint in its own way:
+- **PuTTY:** shifts each row with `ESC[P` (Delete Character).
+- **LCD:** uses the panel's hardware scroll.
+
+So a one-column scroll costs one new column plus the status bar, not a full redraw.
+
+---
+
+## Phases
+
+### Phase 0: measure and clean up
+- [x] Add a cycle and frame counter: a Timer_A ticking on SMCLK. Every second, show emulated fps, % of full speed, bytes per frame and MSP430 cycles per 6502 instruction in the PuTTY window title (`ESC]0;...BEL`), so the picture isn't disturbed. *Done: TA4 free-running on SMCLK/1 (`timer_cyc_start/now`, TA4 is reserved for it); cyc/op counts emulation time only, not render/UART. Unverified on hardware.*
+- [x] Raise the stack from 160 to 512 bytes (`.cproject` Debug + Release, and `Debug/makefile`). RAM now has 898 B free (`nes.map`).
+- [x] Make the `play.bat` default baud match the firmware (115200).
+- [x] Read and clear the keyboard pad byte atomically (`main.c`, `hal_enter_critical`, keeps the GIE state).
+
+### Phase 1: correctness for SMB
+- [x] Use scroll in the renderer (it is ignored today). Capture `scroll_x` and the nametable select when sprite 0 is hit, so the status bar stays fixed and the playfield scrolls. *Done: top state latched in `ppu_exit_vblank`, split state (horizontal bits of t + fine x) in `ppu_enter_vblank` when the hit fired this frame; split row = (OAM[0].y + 1 + sprite height) / 4. Vertical scroll continues from the top state (mid-frame `$2006` vertical splits are not modelled). Scroll quantized to 4 px.*
+- [x] Model the PPU's shared internal address register (loopy v/t/x/w) so writes to `$2000`, `$2005` and `$2006` all update scroll correctly.
+- [x] Add sprite priority (behind background) and 8x16 sprites. *Bit 7 of each fb cell marks opaque background; the display masks it off.*
+- [x] Charge the 513 cycles of OAM DMA (`nes_bus_take_stall()`, added by `cpu6502_step`, which now returns `uint16_t`).
+- [x] Improve downsampling: pick the majority colour in each 4x4 block instead of the first non-transparent one.
+
+### Phase 2: decouple emulation from output
+- [ ] Present a frame only if the backend's `ready()` is true; otherwise drop it, so the game never slows down for the UART.
+- [ ] Pace to 60 Hz with the timer, for when emulation is faster than real time.
+
+### Phase 3: speed (CPU is the real limit)
+
+**Measured baseline (2026-11-28, SMB title screen):** 3.2 fps, 5% speed, **378 MCLK cycles per 6502 instruction**, about 3× worse than the estimate. The disassembly (`dis430` on `Debug/nes/*.obj`) shows why:
+- The `switch` in `cpu6502_step` compiles to a binary tree of `CMP`/`JGE`, not a jump table: about 8 compares per opcode.
+- Every bus access is a `CALLA` into `nes_bus_read` (343 call sites); a ROM read costs about 35 cycles.
+- The hot code runs from FRAM with 1 wait state, and the large switch thrashes FRAM's small cache.
+
+Do these first, in this order:
+- [x] Dispatch through a 256-entry handler table instead of the `switch` (`k_ops[]` in `nes/cpu6502.c`; the run loop is `MOV.B @R12+` / `CALLA k_ops(op*4)`, no compare tree). Base cycles from a 256-byte table in SRAM; handlers only charge extras (page cross, taken branch, DMA). Unofficial opcodes are NOPs of the right length and cycles; `$EB` is SBC #imm. API is now `cpu6502_run(budget)` instead of `cpu6502_step`.
+- [x] Inline fast paths: the 6502 PC is a direct pointer into PRG/RAM (fetch = one post-increment load); zero page and stack go straight to `nes_ram`; absolute reads use `nes_bus_read_fast()` in `bus.h` (`& 0x8000` → PRG, `< 0x2000` → RAM); `nes_bus_read`/`write` only for `$2000-$7FFF`. Lazy N/Z/C/V flags. Registers are globals (absolute addressing); `<< 8` replaced by `__swap_bytes` (cl430 emitted `RPT #8 RLAX`).
+- [x] Run the hot core from RAM: 91 hottest handlers + the run loop (3.5 KB) in `.TI.ramfunc`, which the linker file now places in LEA RAM (`run=LEARAM`); 244 B of LEA RAM and 602 B of RAM left. Cold handlers (indexed RMW, `(zp,X)`, BRK, ...) stay in FRAM.
+- [x] Idle-loop skip: `JMP` to itself, and taken backward branches over ≤ 12 bytes whose body is only loads/AND/ORA/CMP/CPX/CPY/BIT on imm, zp, ROM, RAM or `$2002`, end the run; the rest of the segment counts as elapsed (`cpu6502_idle_cycles`).
+- [x] Sprite-0 poll skip: falls out of the loop skip. SMB's `LDA $2002 / AND #$40 / BEQ` before the hit ends segment 1 early; `main.c` then sets the hit (still at 3500 cycles).
+- Host check (`tools/host_test/run.sh`, gcc): over 1500 SMB frames (title, Start, running and jumping) the new core without idle skip is bit-identical to the old one (RAM, nametables, registers every frame); with idle skip RAM and nametables still match every frame, 68% of 6502 cycles are skipped and executed instructions drop from 14.5 M to 4.3 M.
+- Title bar now ends with `<n>%idle` (share of 6502 time skipped; added after the measurement above).
+- **Measured after these changes (2026-11-28, hardware, SMB title and attract-mode play):** 11.1 fps, 18% speed, **59 MCLK cycles per 6502 instruction** (was 3.2 fps, 5%, 378). Scrolling with the status bar fixed works in gameplay (Phase 1 confirmed).
+- **The CPU is no longer the main cost.** From the host run, about 2,900 non-idle instructions per frame × 59 cycles ≈ 11 ms per emulated frame, but a frame takes about 90 ms. The rest is `ppu_render_frame` + `display_present` (every 2nd frame), even at 0 B/f of UART output. So the next speed work is the renderer (Phase 4), not the assembly core.
+- Known look issue, not a regression (old and new cores render identical frames on the host): the HUD's second text row (score, coin count, world, time) is thin 8x8 digits that the 4x4 majority downsampling drops, so the coin icon / sprite 0 at x=88, y=24 shows alone, one row below the labels.
+- [x] Bus fast path: `addr & 0x8000` first (done inline in the CPU, see above).
+- [ ] Data placement:
+  - NES RAM: SRAM.
+  - Nametables, OAM, palette and render buffers: LEA RAM (about 3.7 KB, unused today).
+  - Keep FRAM for ROM and cold data only.
+- [ ] Profile, then rewrite the hot 6502 dispatch in MSP430 assembly (target about 30–40 MCLK per 6502 instruction).
+- [ ] Revised SMB targets after the measurement: C fixes ≈ 120–160 cycles per instruction (about 2.5× faster); plus idle skip ≈ 25–40% speed; assembly core running from RAM ≈ 50–80%. Treat these as estimates until measured.
+
+### Phase 4: display abstraction and an efficient PuTTY backend
+- [ ] Split `render_ansi.c` into a renderer and a `display_ops_t` PuTTY backend.
+- [ ] Incremental rendering: tiles dirtied by nametable or attribute writes, plus sprite rectangles (old and new), plus the new column after a scroll.
+- [ ] Encoding:
+  - Row shift with `ESC[P` on scroll.
+  - A cell whose top and bottom are the same colour becomes a space with a background colour (1 byte instead of 3).
+  - Send only the colour code (foreground or background) that changed.
+  - Use relative cursor moves.
+- [ ] Target: about 150–400 bytes per gameplay frame, so roughly 15–25 fps at 115200 (limited by game speed) and about 0.5–1 s for a full redraw.
+
+### Phase 5: input (no NES controller available)
+- [ ] Add `input_ops_t` and OR all sources together.
+- [ ] **Keyboard over UART is the main input for now, so do it right after Phase 1:**
+  - Hold a key until about 70 ms pass with no repeat, with about 300 ms of grace after the first press to cover Windows' initial repeat delay.
+  - Set Windows' keyboard repeat delay to its shortest and repeat rate to its fastest.
+  - Add toggle keys for things the terminal can't hold together: "run lock" (B held), and "hold direction" (keeps Left or Right pressed until the opposite key or a stop key).
+  - Only the last key held auto-repeats, so jump height and running jumps stay approximate. That's a terminal limit.
+- [ ] For the screen phase, wire 8 tactile buttons to GPIO with internal pull-ups (D-pad, A, B, Start, Select). It costs a few cents. The LaunchPad's S1 and S2 can cover two of them.
+- [ ] Optional later: a clone NES pad (3 pins: latch, clock and data; CD4021-based pads run at 3.3 V) plugs into the same `input_ops_t` slot.
+- [ ] Even with the LCD, PuTTY can stay connected as a keyboard-only input.
+
+### Phase 6: high-baud terminal (FTDI)
+- [ ] Drive UART TX with DMA (UCA0 TXIFG trigger) from a double buffer. Per-byte interrupts would eat about 30% of the CPU at 1 Mbaud.
+- [ ] Use 1 Mbaud (exact from 16 MHz with full oversampling), and try 2 Mbaud.
+- [ ] Set the FTDI latency timer to 1 ms.
+- [ ] Optional at high baud: 256-colour palette, or 128 columns wide.
+
+### Phase 7: screen
+- [ ] Panel: a 320x240 ILI9341 or ST7789 on SPI. NES 256x240 fits at 1:1 with side borders.
+- [ ] SPI with DMA at about 8 MHz (≈ 1 MB/s). A full 16-bit redraw is about 123 KB, so about 8 fps. Updates therefore have to be incremental, as with PuTTY.
+- [ ] Hardware scroll: rotate the panel so NES x lies along the panel's scroll axis. Each scroll step then costs the new column plus redrawing the status bar (about 16–20 KB), so about 50 fps on the SPI side.
+- [ ] Render line by line into a double-buffered line buffer in LEA RAM. There's no room for a framebuffer, and the panel's own memory serves as one.
+- [ ] Fall back to rendering at 2x downscale (128x120 shown as 2x2 blocks) if CPU time is short.
+
+### Later
+- [ ] Cartridge types UxROM, CNROM and MMC1 (FRAM holds about 200 KB of ROM).
+- [ ] Cartridge save RAM at `$6000-$7FFF` in FRAM, which keeps saves across power cycles.
+- [ ] Unofficial opcodes (correct lengths at least).
+- [ ] Sound: PWM from a timer. Probably out of CPU budget; consider it only after Phase 3.
+
+---
+
+## Memory budget (8 KB SRAM = 4 KB RAM + 4 KB LEA)
+
+| Item | Size | Where |
+|---|---|---|
+| NES RAM | 2048 | RAM |
+| Stack | 512 | RAM |
+| Driver and emulator state, UART buffers | ~600 | RAM |
+| Nametables | 2048 | LEA |
+| OAM + palette + dirty bitmap | ~330 | LEA |
+| Line buffers / DMA buffers | ~1200 | LEA |
+| Terminal previous-frame cells (3840 B) | — | FRAM (only accessed when diffing) |

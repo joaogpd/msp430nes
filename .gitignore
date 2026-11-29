@@ -1,0 +1,16 @@
+# CCS build output
+Debug/
+Release/
+*.obj
+*.out
+*.map
+
+# Game data: your own dump, regenerate nes/rom_data.h with tools/nes2h.py
+tools/roms/*.nes
+nes/rom_data.h
+
+# Eclipse/CCS per-user state
+.launches/
+tools/host_test/*.exe
+tools/host_test/*.txt
+tools/host_test/*.bin

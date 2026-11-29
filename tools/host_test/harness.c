@@ -1,0 +1,97 @@
+/* Host differential test: old switch core vs new table core on SMB.
+ * Build with -DOLD, -DNEW_NOIDLE or -DNEW. Prints one line per frame:
+ * frame, RAM hash, nametable hash, [regs]. */
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
+
+#ifdef OLD
+#include "oldcpu.c"
+#else
+#define CPU6502_HOST_TEST 1
+#define CPU6502_TRACE()
+#ifdef NEW_NOIDLE
+#define CPU6502_IDLE_ENABLED 0
+#else
+#define CPU6502_IDLE_ENABLED 1
+#endif
+#include "nes/cpu6502.c"
+#endif
+#include "nes/bus.c"
+#include "nes/ppu.h"
+const uint8_t *host_nt(void);
+uint8_t *host_oam(void);
+#include "nes/rom_data.h"
+
+#define FRAME_CYCLES  29780u
+#define VBLANK_CYCLES 2273u
+
+static uint32_t fnv(const uint8_t *p, size_t n) { uint32_t h = 2166136261u; while (n--) { h = (h ^ *p++) * 16777619u; } return h; }
+
+static uint8_t pad_for(int f)
+{
+    uint8_t b = 0;
+    if (f >= 100 && f < 104) b |= NES_BTN_START;
+    if (f >= 180) b |= NES_BTN_RIGHT;
+    if (f >= 180 && (f % 50) < 20) b |= NES_BTN_A;
+    if (f >= 400 && (f % 90) < 30) b |= NES_BTN_B;
+    return b;
+}
+
+int main(int argc, char **argv)
+{
+    int frames = (argc > 1) ? atoi(argv[1]) : 1500;
+    uint64_t instrs = 0;
+    nes_bus_init(k_rom_prg, ROM_PRG_SIZE, k_rom_chr, ROM_VERT_MIRROR != 0);
+#ifdef OLD
+    old_reset();
+#else
+    cpu6502_reset();
+#endif
+    for (int f = 0; f < frames; f++)
+    {
+        nes_bus_set_pad1(pad_for(f));
+        ppu_exit_vblank();
+#ifdef OLD
+        uint16_t cyc = 0;
+        while (cyc < 3500u) { cyc += old_step(); instrs++; }
+        ppu_set_sprite0_hit();
+        while (cyc < FRAME_CYCLES - VBLANK_CYCLES) { cyc += old_step(); instrs++; }
+        if (ppu_enter_vblank()) old_nmi();
+        cyc = 0;
+        while (cyc < VBLANK_CYCLES) { cyc += old_step(); instrs++; }
+        uint8_t regs[6] = { oc.a, oc.x, oc.y, oc.sp, (uint8_t)(oc.p | 0x30), (uint8_t)(oc.pc >> 8) };
+        uint16_t pc = oc.pc;
+#else
+        uint16_t cyc = cpu6502_run(3500u);
+        ppu_set_sprite0_hit();
+        if (cyc < FRAME_CYCLES - VBLANK_CYCLES) (void)cpu6502_run((uint16_t)(FRAME_CYCLES - VBLANK_CYCLES - cyc));
+        if (ppu_enter_vblank()) cpu6502_nmi();
+        (void)cpu6502_run(VBLANK_CYCLES);
+        uint8_t regs[6] = { s_a, s_x, s_y, s_sp, (uint8_t)(get_p() | 0x30), 0 };
+        uint16_t pc = PC16(s_pcp);
+#endif
+        static uint8_t fb[64 * 60];
+        ppu_render_frame(fb);
+        if (f == 120 || f == 600) {
+            char fn[32]; sprintf(fn, "fb_%d.bin", f);
+            FILE *o = fopen(fn, "wb"); fwrite(fb, 1, sizeof fb, o); fclose(o);
+            uint8_t *s0 = host_oam();
+            fprintf(stderr, "f%d spr0 y=%u t=%02x a=%02x x=%u\n", f, s0[0], s0[1], s0[2], s0[3]);
+        }
+        printf("%d fb=%08x ram=%08x nt=%08x", f, (unsigned)fnv(fb, sizeof fb), f, (unsigned)fnv(nes_ram, sizeof nes_ram), (unsigned)fnv(host_nt(), 2048));
+#ifndef NEW
+        printf(" a=%02x x=%02x y=%02x sp=%02x p=%02x pc=%04x", regs[0], regs[1], regs[2], regs[3], regs[4], pc);
+#else
+        (void)regs; (void)pc;
+#endif
+        printf("\n");
+    }
+#ifndef OLD
+    instrs = cpu6502_instrs;
+    fprintf(stderr, "idle cycles %llu of %llu\n", (unsigned long long)cpu6502_idle_cycles, (unsigned long long)frames * FRAME_CYCLES);
+#endif
+    fprintf(stderr, "instrs %llu\n", (unsigned long long)instrs);
+    return 0;
+}

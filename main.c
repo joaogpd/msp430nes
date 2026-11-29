@@ -1,0 +1,177 @@
+#include <msp430.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include "drivers/board/board.h"
+#include "drivers/msp430/cs.h"
+#include "drivers/msp430/uart.h"
+#include "drivers/msp430/timer.h"
+#include "drivers/msp430/hal_common.h"
+#include "nes/cpu6502.h"
+#include "nes/ppu.h"
+#include "nes/bus.h"
+#include "nes/display.h"
+#include "nes/rom_data.h"
+
+#define FRAME_CYCLES    29780u
+#define VBLANK_CYCLES   2273u
+#define SPRITE0_CYCLES  3500u           /* CPU cycles from frame top to the HUD sprite 0 hit */
+#define FRAME_SKIP      2u
+#define MCLK_HZ         16000000ul
+#define STATS_PERIOD    MCLK_HZ          /* window title update, in MCLK cycles (~1 s) */
+
+static uint8_t s_uart_tx_buf[128];
+static volatile uint8_t s_pad_latched;
+static char s_title[64];
+
+#pragma PERSISTENT(s_fb)
+static uint8_t s_fb[DISP_W * DISP_H] = { 0 };
+
+static bool on_uart_rx(uart_id_t id, uint8_t b, bool err)
+{
+    (void)id; (void)err;
+    if (b == 'w' || b == 'W')      { s_pad_latched |= NES_BTN_UP; }
+    else if (b == 's' || b == 'S') { s_pad_latched |= NES_BTN_DOWN; }
+    else if (b == 'a' || b == 'A') { s_pad_latched |= NES_BTN_LEFT; }
+    else if (b == 'd' || b == 'D') { s_pad_latched |= NES_BTN_RIGHT; }
+    else if (b == 'j' || b == 'J') { s_pad_latched |= NES_BTN_A; }
+    else if (b == 'k' || b == 'K') { s_pad_latched |= NES_BTN_B; }
+    else if (b == '\r' || b == '\n') { s_pad_latched |= NES_BTN_START; }
+    else if (b == ' ')             { s_pad_latched |= NES_BTN_SELECT; }
+    return true;
+}
+
+static uint16_t put_dec(uint16_t pos, uint32_t v)
+{
+    char     tmp[10];
+    uint16_t n = 0u;
+    do
+    {
+        tmp[n++] = (char)('0' + (uint8_t)(v % 10u));
+        v /= 10u;
+    } while ((v != 0u) && (n < sizeof(tmp)));
+    while ((n > 0u) && (pos < sizeof(s_title)))
+    {
+        s_title[pos++] = tmp[--n];
+    }
+    return pos;
+}
+
+static uint16_t put_str(uint16_t pos, const char *str)
+{
+    while ((*str != '\0') && (pos < sizeof(s_title))) { s_title[pos++] = *str++; }
+    return pos;
+}
+
+/*
+ * PuTTY window title (OSC 0): emulated fps, % of real speed (60 fps = 100%),
+ * UART bytes per rendered frame, MCLK cycles per 6502 instruction (emulation
+ * time only, rendering/UART excluded), share of 6502 time skipped as idle.
+ * Integer math, called ~once a second.
+ */
+static void stats_report(uint32_t elapsed, uint16_t frames, uint16_t rendered,
+                         uint32_t tx_bytes, uint32_t emu_cyc, uint32_t instrs, uint32_t idle_cyc)
+{
+    uint32_t ms    = elapsed / (MCLK_HZ / 1000u);
+    uint32_t fps10 = (ms != 0u) ? (((uint32_t)frames * 10000u) / ms) : 0u;
+    uint16_t pos   = put_str(0u, "]0;NES ");
+    pos = put_dec(pos, fps10 / 10u);
+    pos = put_str(pos, ".");
+    pos = put_dec(pos, fps10 % 10u);
+    pos = put_str(pos, "fps ");
+    pos = put_dec(pos, fps10 / 6u);
+    pos = put_str(pos, "% ");
+    pos = put_dec(pos, (rendered != 0u) ? (tx_bytes / rendered) : 0u);
+    pos = put_str(pos, "B/f ");
+    pos = put_dec(pos, (instrs != 0u) ? (emu_cyc / instrs) : 0u);
+    pos = put_str(pos, "cyc/op ");
+    pos = put_dec(pos, (frames != 0u) ? ((idle_cyc * 100u) / ((uint32_t)frames * FRAME_CYCLES)) : 0u);
+    pos = put_str(pos, "%idle");
+    uart_write_all(UART_A0, s_title, pos);
+}
+
+int main(void)
+{
+    board_init(NULL);
+    cs_config_t cs_cfg = { CS_DCO_16MHZ, CS_DIV_1, true, true, 1000u };
+    (void)cs_init(&cs_cfg);
+
+    board_uart_pins(true);
+    uart_config_t u_cfg = { 115200ul, UART_CLK_SMCLK, s_uart_tx_buf, sizeof(s_uart_tx_buf), on_uart_rx };
+    (void)uart_init(UART_A0, &u_cfg);
+    __enable_interrupt();
+
+    nes_bus_init(k_rom_prg, ROM_PRG_SIZE, k_rom_chr, ROM_VERT_MIRROR != 0);
+    display_init();
+
+    cpu6502_reset();
+
+    timer_cyc_start();
+    uint32_t st_t0     = timer_cyc_now();
+    uint32_t st_tx0    = display_tx_bytes();
+    uint32_t st_emu    = 0u;
+    uint16_t st_frames = 0u;
+    uint16_t st_rend   = 0u;
+
+    uint8_t fskip = 0u;
+    for (;;)
+    {
+        uint32_t t_emu = timer_cyc_now();
+
+        /* Update controller from UART + LaunchPad buttons (read-and-clear vs. the RX ISR) */
+        uint16_t sr = hal_enter_critical();
+        uint8_t pad = s_pad_latched;
+        s_pad_latched = 0u;
+        hal_exit_critical(sr);
+        if (board_s1_pressed()) { pad |= NES_BTN_START; }
+        if (board_s2_pressed()) { pad |= NES_BTN_A; }
+        nes_bus_set_pad1(pad);
+
+        /* Top of frame (~32 scanlines before HUD Sprite 0 Hit). A $2002 poll
+         * loop here (SMB waiting for the hit) ends the run early: idle skip. */
+        ppu_exit_vblank();
+        uint16_t cyc = cpu6502_run(SPRITE0_CYCLES);
+
+        /* Trigger Sprite 0 Hit so SMB unblocks and runs game logic + demo timer */
+        ppu_set_sprite0_hit();
+        if (cyc < (uint16_t)(FRAME_CYCLES - VBLANK_CYCLES))
+        {
+            (void)cpu6502_run((uint16_t)(FRAME_CYCLES - VBLANK_CYCLES - cyc));
+        }
+
+        /* VBlank + NMI (~2,273 CPU cycles) */
+        if (ppu_enter_vblank())
+        {
+            cpu6502_nmi();
+        }
+        (void)cpu6502_run(VBLANK_CYCLES);
+
+        st_emu   += timer_cyc_now() - t_emu;
+        st_frames++;
+
+        /* Render every FRAME_SKIP frames */
+        if (++fskip >= FRAME_SKIP)
+        {
+            fskip = 0u;
+            board_led1_toggle();
+            ppu_render_frame(s_fb);
+            display_present(s_fb);
+            st_rend++;
+        }
+
+        uint32_t now = timer_cyc_now();
+        if ((now - st_t0) >= STATS_PERIOD)
+        {
+            uint32_t tx = display_tx_bytes();
+            stats_report(now - st_t0, st_frames, st_rend, tx - st_tx0, st_emu, cpu6502_instrs,
+                         cpu6502_idle_cycles);
+            st_t0     = now;
+            st_tx0    = tx;
+            st_emu    = 0u;
+            cpu6502_instrs      = 0u;
+            cpu6502_idle_cycles = 0u;
+            st_frames = 0u;
+            st_rend   = 0u;
+        }
+    }
+}
