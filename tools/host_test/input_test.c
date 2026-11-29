@@ -10,15 +10,15 @@ int main(void)
     uint32_t t = MS(1000);
     kbd_rx('d', t);                                         /* first press */
     CHK(kbd_poll(t) == NES_BTN_RIGHT, "held at press");
-    CHK(kbd_poll(t + MS(290)) == NES_BTN_RIGHT, "held through grace");
+    CHK(kbd_poll(t + MS(390)) == NES_BTN_RIGHT, "held through grace");
     kbd_rx('d', t + MS(250));                               /* first repeat */
     CHK(kbd_poll(t + MS(300)) == NES_BTN_RIGHT, "held after repeat");
     kbd_rx('d', t + MS(283));
     CHK(kbd_poll(t + MS(340)) == NES_BTN_RIGHT, "held, repeats");
     CHK(kbd_poll(t + MS(360)) == 0, "released 70ms after last repeat");
     kbd_rx('d', t + MS(1000));                              /* tap */
-    CHK(kbd_poll(t + MS(1250)) == NES_BTN_RIGHT, "tap held in grace");
-    CHK(kbd_poll(t + MS(1310)) == 0, "tap released after grace");
+    CHK(kbd_poll(t + MS(1350)) == NES_BTN_RIGHT, "tap held in grace");
+    CHK(kbd_poll(t + MS(1410)) == 0, "tap released after grace");
     /* conflict */
     kbd_rx('d', t + MS(2000)); kbd_poll(t + MS(2000));
     kbd_rx('a', t + MS(2010));

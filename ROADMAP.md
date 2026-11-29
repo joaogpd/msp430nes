@@ -125,7 +125,7 @@ Do these first, in this order:
   - Hold a key until about 70 ms pass with no repeat, with about 300 ms of grace after the first press to cover Windows' initial repeat delay.
   - Set Windows' keyboard repeat delay to its shortest and repeat rate to its fastest.
   - Add toggle keys for things the terminal can't hold together: "run lock" (B held), and "hold direction" (keeps Left or Right pressed until the opposite key or a stop key).
-  - Implemented in `nes/input.h` (`KBD_GRACE_MS` 300, `KBD_REPEAT_MS` 70, `KBD_TOGGLE_MIN_MS` 400; tune there). Arrow keys (`ESC [ A-D`) work. Keys: WASD/arrows = D-pad, J = A, K = B, Enter = Start, Space = Select, **L** = run lock (toggle B), **Q / E** = latch Left / Right, **X** = release the latch. Opposite directions release each other. Timing test: `tools/host_test/input_test.c`. Awaiting hands-on feel feedback to tune.
+  - Implemented in `nes/input.h` (`KBD_GRACE_MS` 400 (`KBD_GRACE_A_MS` 650 for jump), `KBD_REPEAT_MS` 70, `KBD_TOGGLE_MIN_MS` 400; tune there). Arrow keys (`ESC [ A-D`) work. Keys: WASD/arrows = D-pad, J = A, K = B, Enter = Start, Space = Select, **L** = run lock (toggle B), **Q / E** = latch Left / Right, **X** = release the latch. Opposite directions release each other. Timing test: `tools/host_test/input_test.c`. Awaiting hands-on feel feedback to tune.
   - Only the last key held auto-repeats, so jump height and running jumps stay approximate. That's a terminal limit.
 - [ ] For the screen phase, wire 8 tactile buttons to GPIO with internal pull-ups (D-pad, A, B, Start, Select). It costs a few cents. The LaunchPad's S1 and S2 can cover two of them.
 - [ ] Optional later: a clone NES pad (3 pins: latch, clock and data; CD4021-based pads run at 3.3 V) plugs into the same `input_ops_t` slot.

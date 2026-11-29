@@ -32,10 +32,12 @@
 
 /* Timing, in SMCLK/MCLK cycles (16 MHz). Tune these. */
 #define INPUT_CYC_PER_MS    16000ul
-#define KBD_GRACE_MS        300ul   /* hold after the first byte of a key */
+#define KBD_GRACE_MS        400ul   /* hold after the first byte of a key */
+#define KBD_GRACE_A_MS      650ul   /* same, for A (jump): a gap mid-rise cuts the jump short */
 #define KBD_REPEAT_MS        70ul   /* hold after each repeat byte */
 #define KBD_TOGGLE_MIN_MS   400ul   /* a toggle key re-fires only after this long without bytes */
 #define KBD_GRACE_CYC       (KBD_GRACE_MS * INPUT_CYC_PER_MS)
+#define KBD_GRACE_A_CYC     (KBD_GRACE_A_MS * INPUT_CYC_PER_MS)
 #define KBD_REPEAT_CYC      (KBD_REPEAT_MS * INPUT_CYC_PER_MS)
 #define KBD_TOGGLE_MIN_CYC  (KBD_TOGGLE_MIN_MS * INPUT_CYC_PER_MS)
 
@@ -144,7 +146,7 @@ static uint8_t kbd_poll(uint32_t now)
             else
             {
                 s_kbd_held |= bit;                          /* fresh press: grace */
-                s_kbd_until[i] = t[i] + KBD_GRACE_CYC;
+                s_kbd_until[i] = t[i] + ((bit == NES_BTN_A) ? KBD_GRACE_A_CYC : KBD_GRACE_CYC);
             }
             s_kbd_held  &= (uint8_t)~opp;
             s_kbd_latch &= (uint8_t)~opp;
