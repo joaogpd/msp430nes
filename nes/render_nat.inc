@@ -9,7 +9,7 @@ extern unsigned long g_cnt_cell;
 #define NAT_CNT(v, n) ((void)0)
 #endif
 #define NAT_MAX_SHIFT 40
-#define NAT_RESYNC    ((uint8_t *)(NAT_MEM + 0x188C0UL))   /* row the safety net re-sends next */
+#define NAT_RESYNC    NAT_AT(0x188C0UL)   /* row the safety net re-sends next */
 
 /* Reduce the 2x4 pixels at p (rows N_PW apart) to (fg, bg, pattern); see cell_reduce in render_oct.inc */
 static void cell_reduce_n(const uint8_t *p, uint8_t *fgp, uint8_t *bgp, uint8_t *maskp)
