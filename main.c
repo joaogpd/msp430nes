@@ -17,7 +17,7 @@
 #define FRAME_CYCLES    29780u
 #define VBLANK_CYCLES   2273u
 #define SPRITE0_CYCLES  3500u           /* CPU cycles from frame top to the HUD sprite 0 hit */
-#define MIN_RENDER_GAP  2u              /* render at most every 2nd frame (renderer is slow) */
+#define MIN_RENDER_GAP  5u              /* render at most every 5th frame: a picture costs ~45 ms (renderer redraws everything); lower once rendering is incremental */
 #define FRAME_MCLK      (MCLK_HZ / 60u)  /* 60 Hz pacing */
 #define MCLK_HZ         16000000ul
 #define STATS_PERIOD    MCLK_HZ          /* window title update, in MCLK cycles (~1 s) */
