@@ -11,6 +11,7 @@
 #include "nes/ppu.h"
 #include "nes/bus.h"
 #include "nes/display.h"
+#include "nes/input.h"
 #include "nes/rom_data.h"
 
 #define FRAME_CYCLES    29780u
@@ -25,7 +26,6 @@
  * normally just queues bytes and returns. FRAM: no room in SRAM. */
 #pragma PERSISTENT(s_uart_tx_buf)
 static uint8_t s_uart_tx_buf[8192] = { 0 };
-static volatile uint8_t s_pad_latched;
 static char s_title[64];
 
 #pragma PERSISTENT(s_fb)
@@ -34,16 +34,22 @@ static uint8_t s_fb[DISP_W * DISP_H] = { 0 };
 static bool on_uart_rx(uart_id_t id, uint8_t b, bool err)
 {
     (void)id; (void)err;
-    if (b == 'w' || b == 'W')      { s_pad_latched |= NES_BTN_UP; }
-    else if (b == 's' || b == 'S') { s_pad_latched |= NES_BTN_DOWN; }
-    else if (b == 'a' || b == 'A') { s_pad_latched |= NES_BTN_LEFT; }
-    else if (b == 'd' || b == 'D') { s_pad_latched |= NES_BTN_RIGHT; }
-    else if (b == 'j' || b == 'J') { s_pad_latched |= NES_BTN_A; }
-    else if (b == 'k' || b == 'K') { s_pad_latched |= NES_BTN_B; }
-    else if (b == '\r' || b == '\n') { s_pad_latched |= NES_BTN_START; }
-    else if (b == ' ')             { s_pad_latched |= NES_BTN_SELECT; }
+    kbd_rx(b, timer_cyc_now());
     return true;
 }
+
+static uint8_t src_uart_kbd(void) { return kbd_poll(timer_cyc_now()); }
+
+static uint8_t src_launchpad(void)
+{
+    uint8_t pad = 0u;
+    if (board_s1_pressed()) { pad |= NES_BTN_START; }
+    if (board_s2_pressed()) { pad |= NES_BTN_A; }
+    return pad;
+}
+
+/* Controller sources, OR'd together. Add GPIO buttons / NES pad here. */
+static const input_ops_t k_inputs[] = { { src_uart_kbd }, { src_launchpad } };
 
 static uint16_t put_dec(uint16_t pos, uint32_t v)
 {
@@ -123,13 +129,13 @@ int main(void)
     {
         uint32_t t_emu = timer_cyc_now();
 
-        /* Update controller from UART + LaunchPad buttons (read-and-clear vs. the RX ISR) */
-        uint16_t sr = hal_enter_critical();
-        uint8_t pad = s_pad_latched;
-        s_pad_latched = 0u;
-        hal_exit_critical(sr);
-        if (board_s1_pressed()) { pad |= NES_BTN_START; }
-        if (board_s2_pressed()) { pad |= NES_BTN_A; }
+        /* Update controller from all input sources */
+        uint8_t pad = 0u;
+        uint8_t k;
+        for (k = 0u; k < (uint8_t)(sizeof(k_inputs) / sizeof(k_inputs[0])); k++)
+        {
+            pad |= k_inputs[k].poll();
+        }
         nes_bus_set_pad1(pad);
 
         /* Top of frame (~32 scanlines before HUD Sprite 0 Hit). A $2002 poll
