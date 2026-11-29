@@ -12,6 +12,14 @@
 #define CPU_FLAG_V  0x40u
 #define CPU_FLAG_N  0x80u
 
+#include "cpu_config.h"       /* CPU_ASM, CPU_SELFTEST */
+#ifdef CPU6502_HOST_TEST        /* the host test always builds the C core */
+#undef CPU_ASM
+#define CPU_ASM 0
+#undef CPU_SELFTEST
+#define CPU_SELFTEST 0
+#endif
+
 /* Single CPU instance; state lives in cpu6502.c */
 void     cpu6502_reset(void);
 void     cpu6502_nmi(void);
@@ -28,6 +36,10 @@ uint16_t cpu6502_run(uint16_t budget);
 /* Save/restore registers and PC through io (see savestate.h); load also drops the idle/poll caches */
 #include "bus.h"
 void     cpu6502_state(state_io_t io, bool load);
+
+#if CPU_ASM && CPU_SELFTEST
+uint16_t cpu6502_selftest(uint16_t per_op, void (*line)(const char *s, uint16_t n));
+#endif
 
 extern uint32_t cpu6502_instrs;        /* instructions executed (for stats) */
 extern uint32_t cpu6502_idle_cycles;   /* 6502 cycles skipped by idle detection */

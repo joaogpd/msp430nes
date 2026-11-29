@@ -43,6 +43,8 @@ static uint16_t crc16(const void *d, uint16_t len, uint16_t crc)
 #include "nes/savestate.h"
 static uint16_t g_hs;
 static void io_hash(void *p, uint16_t n) { g_hs = crc16(p, n, g_hs); }
+static uint32_t g_cs;
+static void io_fnv(void *p, uint16_t n) { const uint8_t *b = p; while (n--) { g_cs = (g_cs ^ *b++) * 16777619u; } }
 static uint16_t state_hash(void) { g_hs = 0xFFFFu; cpu6502_state(io_hash, false); nes_bus_state(io_hash, false); ppu_state(io_hash, false); return g_hs; }
 #endif
 
@@ -72,7 +74,9 @@ int main(int argc, char **argv)
 #else
     cpu6502_reset();
 #endif
+#ifdef NEW
     if (getenv("SAVE_AT")) fprintf(stderr, "load with empty slot: %d (1 = none)\n", ss_load(ss_rom_id(k_rom_prg, ROM_PRG_SIZE, k_rom_chr, sizeof k_rom_chr)));
+#endif
     for (int f = 0; f < frames; f++)
     {
         nes_bus_set_pad1(pad_for(f));
@@ -111,9 +115,11 @@ int main(int argc, char **argv)
             fprintf(stderr, "f%d spr0 y=%u t=%02x a=%02x x=%u\n", f, s0[0], s0[1], s0[2], s0[3]);
         }
         static uint8_t lfb[FB_SIZE]; host_logical(fb, lfb);
-        printf("%d fb=%08x ram=%08x nt=%08x", f, (unsigned)fnv(lfb + 64 * (getenv("HASH_FROM") ? atoi(getenv("HASH_FROM")) : 0), sizeof fb - 64 * (getenv("HASH_FROM") ? atoi(getenv("HASH_FROM")) : 0)), f, (unsigned)fnv(nes_ram, sizeof nes_ram), (unsigned)fnv(host_nt(), 2048));
+        printf("%d fb=%08x ram=%08x nt=%08x", f, (unsigned)fnv(lfb + 64 * (getenv("HASH_FROM") ? atoi(getenv("HASH_FROM")) : 0), sizeof fb - 64 * (getenv("HASH_FROM") ? atoi(getenv("HASH_FROM")) : 0)), (unsigned)fnv(nes_ram, sizeof nes_ram), (unsigned)fnv(host_nt(), 2048));
 #ifdef NEW
         printf(" sh=%04x", state_hash());
+        g_cs = 2166136261u; cpu6502_state(io_fnv, false); ppu_state(io_fnv, false);
+        printf(" cs=%08x", (unsigned)g_cs);   /* same as the board's CPU_SELFTEST frame lines */
 #endif
 #ifndef NEW
         printf(" a=%02x x=%02x y=%02x sp=%02x p=%02x pc=%04x", regs[0], regs[1], regs[2], regs[3], regs[4], pc);
@@ -142,7 +148,7 @@ int main(int argc, char **argv)
 #endif
     fprintf(stderr, "instrs %llu\n", (unsigned long long)instrs);
 #ifdef HIST
-    { unsigned long t=0; int i; for(i=0;i<256;i++) t+=g_hist[i]; for(i=0;i<256;i++) if(g_hist[i]*200>t) fprintf(stderr,"%02X %5.1f\n",i,100.0*g_hist[i]/t); }
+    { unsigned long t=0; int i; for(i=0;i<256;i++) t+=g_hist[i]; for(i=0;i<256;i++) if(g_hist[i]) fprintf(stderr,"%02X %7.3f\n",i,100.0*g_hist[i]/t); }
 #endif
     return 0;
 }

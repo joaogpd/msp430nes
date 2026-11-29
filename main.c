@@ -173,6 +173,94 @@ static void state_cmd(uint8_t cmd)
     uart_write_all(UART_A0, s_title, pos);
 }
 
+#if CPU_SELFTEST
+/*
+ * CPU_SELFTEST 1 (nes/cpu6502.h, debug build, CPU_ASM 1): at boot, compare the
+ * assembly core with the C handlers opcode by opcode, then run SMB with the
+ * host test's scripted input (tools/host_test/harness.c pad_for) and print
+ * per-frame hashes of RAM and of the CPU+PPU state. Compare with the host:
+ * python tools/cpu_verify.py. No picture, no pacing.
+ */
+#define VERIFY_FRAMES 1500u
+static uint16_t st_hex(uint16_t pos, uint32_t v);
+static void st_line(const char *s, uint16_t n)
+{
+    uint16_t pos = st_hex(0u, timer_cyc_now() / 16000u);   /* ms since boot */
+    s_title[pos++] = ' ';
+    uart_write_all(UART_A0, s_title, pos);
+    uart_write_all(UART_A0, s, n);
+}
+
+static uint8_t st_pad(uint16_t f)
+{
+    uint8_t b = 0u;
+    if (f >= 100u && f < 104u) { b |= NES_BTN_START; }
+    if (f >= 180u) { b |= NES_BTN_RIGHT; }
+    if (f >= 180u && (f % 50u) < 20u) { b |= NES_BTN_A; }
+    if (f >= 400u && (f % 90u) < 30u) { b |= NES_BTN_B; }
+    return b;
+}
+
+static uint32_t s_vh;
+static void st_fnv(void *p, uint16_t n)
+{
+    const uint8_t *b = (const uint8_t *)p;
+    while (n--) { s_vh = (s_vh ^ *b++) * 16777619ul; }
+}
+
+static uint16_t st_hex(uint16_t pos, uint32_t v)
+{
+    uint8_t k;
+    for (k = 8u; k > 0u; k--)
+    {
+        uint8_t d = (uint8_t)((v >> (4u * (k - 1u))) & 0xFu);
+        s_title[pos++] = (char)((d < 10u) ? ('0' + d) : ('a' + d - 10u));
+    }
+    return pos;
+}
+
+static void selftest_main(void)
+{
+    uart_write_all(UART_A0, "\r\nST start\r\n", 12u);
+#if CPU_ASM
+    (void)cpu6502_selftest(16u, st_line);
+#endif
+    nes_bus_init(k_rom_prg, ROM_PRG_SIZE, k_rom_chr, ROM_VERT_MIRROR != 0);
+    cpu6502_reset();
+    uint32_t emu = 0u;
+    uint16_t f;
+    for (f = 0u; f < VERIFY_FRAMES; f++)
+    {
+        nes_bus_set_pad1(st_pad(f));
+        uint32_t t = timer_cyc_now();
+        ppu_exit_vblank();
+        uint16_t cyc = cpu6502_run(SPRITE0_CYCLES);
+        ppu_set_sprite0_hit();
+        if (cyc < (uint16_t)(FRAME_CYCLES - VBLANK_CYCLES)) { (void)cpu6502_run((uint16_t)(FRAME_CYCLES - VBLANK_CYCLES - cyc)); }
+        if (ppu_enter_vblank()) { cpu6502_nmi(); }
+        (void)cpu6502_run(VBLANK_CYCLES);
+        emu += timer_cyc_now() - t;
+        uint16_t pos = put_str(0u, "V ");
+        pos = put_dec(pos, f);
+        pos = put_str(pos, " ram=");
+        s_vh = 2166136261ul; st_fnv(nes_ram, sizeof(nes_ram));
+        pos = st_hex(pos, s_vh);
+        pos = put_str(pos, " cs=");
+        s_vh = 2166136261ul; cpu6502_state(st_fnv, false); ppu_state(st_fnv, false);
+        pos = st_hex(pos, s_vh);
+        pos = put_str(pos, "\r\n");
+        uart_write_all(UART_A0, s_title, pos);
+    }
+    uint16_t pos = put_str(0u, "V end cyc/op ");
+    pos = put_dec(pos, (cpu6502_instrs != 0u) ? (emu / cpu6502_instrs) : 0u);
+    pos = put_str(pos, " instrs ");
+    pos = put_dec(pos, cpu6502_instrs);
+    pos = put_str(pos, "\r\n");
+    uart_write_all(UART_A0, s_title, pos);
+    for (;;) { }
+}
+#endif
+
 int main(void)
 {
     board_init(NULL);
@@ -190,6 +278,9 @@ int main(void)
     cpu6502_reset();
 
     timer_cyc_start();
+#if CPU_SELFTEST
+    selftest_main();
+#endif
     uint32_t st_t0     = timer_cyc_now();
     uint32_t st_tx0    = display_tx_bytes();
     uint32_t st_emu    = 0u;
