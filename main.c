@@ -96,7 +96,11 @@ static void stats_report(uint32_t elapsed, uint16_t frames, uint16_t rendered,
     pos = put_dec(pos, (instrs != 0u) ? (emu_cyc / instrs) : 0u);
     pos = put_str(pos, "cyc/op ");
     pos = put_dec(pos, (frames != 0u) ? ((idle_cyc * 100u) / ((uint32_t)frames * FRAME_CYCLES)) : 0u);
-    pos = put_str(pos, "%idle");
+    pos = put_str(pos, "%idle ");
+    pos = put_dec(pos, ((uint32_t)rendered * 1000ul) / ms);
+    pos = put_str(pos, "p/s ");
+    pos = put_dec(pos, (rendered != 0u) ? (rend_cyc / rendered / (MCLK_HZ / 1000u)) : 0u);
+    pos = put_str(pos, "ms");
     uart_write_all(UART_A0, s_title, pos);
 }
 
