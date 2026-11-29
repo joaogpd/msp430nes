@@ -84,7 +84,7 @@ static void emit_csi_n(uint8_t n, char fin)
 
 static void flush_if_needed(void)
 {
-    if (s_pos >= (uint16_t)(sizeof(s_tx_scratch) - 40u))
+    if (s_pos >= (uint16_t)(sizeof(s_tx_scratch) - 48u))
     {
         send(s_pos);
         s_pos = 0u;
@@ -160,6 +160,10 @@ static void emit_sgr(bool has_fg, uint8_t fg, bool has_bg, uint8_t bg)
 }
 #endif
 
+#if DISPLAY_OCTANTS
+#include "nes/octants.h"
+#include "nes/render_oct.inc"
+#else
 static void emit_cell_char(uint8_t t, uint8_t b)
 {
     if (t == b)
@@ -317,3 +321,4 @@ void display_present(const uint8_t *fb, const frame_hint_t *hint)
     if (hint != 0) { s_hint = *hint; s_have_hint = true; } else { s_have_hint = false; }
     if (s_pos > 0u) { send(s_pos); }
 }
+#endif

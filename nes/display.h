@@ -4,13 +4,25 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+/* DISPLAY_OCTANTS 1: each terminal cell (64x30) is a Unicode octant (U+1CD00..) of 2x4 dots of 2x2 NES pixels,
+ * two colours per cell: 128x120 dots. Needs a font with the octants (Cascadia Mono PL). 0: half blocks, 64x60. */
+#ifndef DISPLAY_OCTANTS
+#define DISPLAY_OCTANTS 1
+#endif
+
 #define DISP_W  64u
-#define DISP_H  60u
+#define DISP_H  60u    /* picture rows of 4x4 NES pixels (half-block mode); also the "no split" row of the PPU */
+#define DISP_ROWS 30u  /* terminal rows */
+#if DISPLAY_OCTANTS
+#define FB_SIZE (128u * 120u)   /* framebuffer: one NES palette index per dot, 128 per dot row */
+#else
+#define FB_SIZE (DISP_W * DISP_H)
+#endif
 
 /* Status bar (rows above the sprite 0 split) as Braille cells: each terminal cell of those rows is 2x4 dots
  * of 2x2 NES pixels, one foreground and one background colour. 0 = off (half blocks only). */
 #ifndef HUD_BRAILLE
-#define HUD_BRAILLE   1
+#define HUD_BRAILLE   (!DISPLAY_OCTANTS)
 #endif
 #define HUD_MAX_ROWS  6u    /* terminal rows (2 picture rows each) */
 
@@ -19,8 +31,9 @@ typedef struct
 {
     uint8_t x_top;       /* 0..127 horizontal scroll for rows < split_row */
     uint8_t x_split;     /* horizontal scroll for rows >= split_row */
-    uint8_t split_row;   /* DISP_H = no split */
+    uint8_t split_row;   /* DISP_H = no split (octants: terminal rows, DISP_ROWS = no split) */
     uint8_t y;           /* vertical scroll; a change disables row shifting */
+    const int8_t *plan;  /* octants: per terminal row, 0 = not touched since the last present (shift or redraw otherwise) */
     uint8_t hud_rows;    /* terminal rows (from the top) drawn as Braille cells, 0 = none */
     const uint8_t  *hud_dots;   /* hud_rows * DISP_W Braille dot bytes (0 = plain cell from the picture) */
     const uint16_t *hud_col;    /* hud_rows * DISP_W: NES colour of lit dots | NES colour behind << 8 */

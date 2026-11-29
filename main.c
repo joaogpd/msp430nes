@@ -38,7 +38,7 @@ static uint8_t s_uart_tx_buf[8192] = { 0 };
 static char s_title[64];
 
 #pragma PERSISTENT(s_fb)
-static uint8_t s_fb[DISP_W * DISP_H] = { 0 };
+static uint8_t s_fb[FB_SIZE] = { 0 };
 
 static volatile bool s_repaint;
 

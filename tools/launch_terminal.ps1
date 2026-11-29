@@ -34,7 +34,7 @@ $TermCols = 64
 $TermRows = 32          # 30 picture rows + status/spare lines
 $PuttySessionName = "MSP430 NES"
 # Font with Braille (status bar) and block glyphs; Courier New/Consolas lack Braille. Cascadia Mono ships with Windows Terminal.
-$FontName = "Cascadia Mono"
+$FontName = "Cascadia Mono PL"   # per-user install of Cascadia Code 2407.24: has the Unicode octants (U+1CD00..)
 $LogDir  = Join-Path (Split-Path $PSScriptRoot -Parent) "capture"
 $LogPath = Join-Path $LogDir "terminal.log"   # raw terminal output for tools/capture.py
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir | Out-Null }

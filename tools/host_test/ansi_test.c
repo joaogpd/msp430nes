@@ -56,6 +56,14 @@ static void decode(const uint8_t *s, int n)
         } else if (b == '\r') { vc = 0; wrap = 0; i++; }
         else if (b == '\n') { vr++; if (vr >= H) { fprintf(stderr, "LF scrolled\n"); exit(2);} i++; }
         else if (b == ' ') { put(' ', 0); i++; }
+#if DISPLAY_OCTANTS
+        else if (b == 0xE2 || b == 0xF0) {
+            int len = (b == 0xE2) ? 3 : 4, p, found = -1;
+            for (p = 1; p < 256; p++) if (k_oct[p][0] == b && !memcmp(k_oct[p], s + i, len) && (len == 3 || k_oct[p][3] == s[i + 3])) { found = p; break; }
+            if (found < 0) { fprintf(stderr, "bad glyph at %d\n", i); exit(2); }
+            put('O', (uint8_t)found); i += len;
+        }
+#endif
         else if (b == 0xE2 && s[i + 1] == 0x96) { put(s[i + 2] == 0x80 ? 'U' : 'L', 0); i += 3; }
         else if (b == 0xE2 && s[i + 1] >= 0xA0 && s[i + 1] <= 0xA3) { put('B', (uint8_t)(((s[i + 1] - 0xA0) << 6) | (s[i + 2] - 0x80))); i += 3; }
         else { fprintf(stderr, "bad byte %02x\n", b); exit(2); }
@@ -89,11 +97,24 @@ int main(int argc, char **argv)
         if (ppu_enter_vblank()) cpu6502_nmi();
         (void)cpu6502_run(2273u);
         if (f % step) continue;
-        static uint8_t fb[64 * 60];
+        static uint8_t fb[FB_SIZE];
         ppu_render_frame(fb);
         frame_hint_t h; ppu_frame_hint(&h);
         g_n = 0; display_present(fb, &h);
         decode(g_stream, g_n);
+#if DISPLAY_OCTANTS
+        for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
+            uint8_t fg, bg, m; cell_reduce(&fb[r * 4 * 128 + c * 2], &fg, &bg, &m);
+            int ok = 1;
+            for (int i = 0; i < 8; i++) {
+                uint8_t want = (m >> i) & 1 ? fg : bg, got;
+                if (g_ch[r][c] == 'O') got = (g_dots[r][c] >> i) & 1 ? g_fg[r][c] : g_bg[r][c]; else got = g_bg[r][c];
+                if (g_ch[r][c] != 'O' && g_ch[r][c] != ' ') ok = 0;
+                if (got != want) ok = 0;
+            }
+            if (!ok && bad++ < 5) fprintf(stderr, "MISMATCH f%d r%d c%d\n", f, r, c);
+        }
+#else
         for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
             uint8_t t = k_nes_to_ansi[fb[(2 * r) * 64 + c] & 63], b = k_nes_to_ansi[fb[(2 * r + 1) * 64 + c] & 63];
             int ok;
@@ -109,6 +130,7 @@ int main(int argc, char **argv)
             else ok = (g_ch[r][c] == 'L') && g_bg[r][c] == t && g_fg[r][c] == b;
             if (!ok && bad++ < 5) fprintf(stderr, "MISMATCH f%d r%d c%d\n", f, r, c);
         }
+#endif
         all[na++] = g_n; tot += g_n;
         if (f > 180 && (h.x_split != last_x)) { scr[ns++] = g_n; totscr += g_n; }
         last_x = h.x_split;

@@ -13,7 +13,7 @@ Work in progress. Mapper 0 (NROM) games only; tested with one game so far.
 | | |
 |---|---|
 | CPU | official 6502 opcodes through a 256-entry handler table; unofficial opcodes are NOPs of the right length |
-| Picture | incremental (only changed rows are redrawn): background with scroll and a status-bar split at sprite 0, sprites (8Ã—8 and 8Ã—16, flips, priority), each 4Ã—4 NES-pixel block downsampled to its majority colour ; the status bar (rows above the sprite 0 split) is drawn as Braille cells, 2Ã—4 dots of 2Ã—2 NES pixels each, so the digits and letters are readable (needs a font with Braille glyphs; `HUD_BRAILLE 0` in `nes/display.h` switches back to half blocks) |
+| Picture | incremental (only changed rows are redrawn): background with scroll (in 4-pixel steps) and a status-bar split at sprite 0, sprites (8×8 and 8×16, flips, priority) at 2-pixel resolution. Each terminal cell is a Unicode octant (2×4 dots of 2×2 NES pixels, the two most frequent colours of the cell; the other dots snap to the nearer), 256-colour palette. `DISPLAY_OCTANTS 0` in `nes/display.h` goes back to half blocks (64×60, Braille status bar). Glyph table: `tools/gen_octants.py` -> `nes/octants.h` |
 | Output | only changed cells are sent; rows are shifted with Delete/Insert Character when the playfield scrolls |
 | Input | keyboard over UART with hold timing and toggle keys; LaunchPad buttons S1 = Start, S2 = A |
 | Sound | not yet (planned, see [ROADMAP.md](ROADMAP.md)) |
@@ -72,7 +72,7 @@ Use `load`, which leaves the board running. DSLite's `flash` operation leaves th
 .\play.bat
 ```
 
-`play.bat` finds the LaunchPad's COM port and opens PuTTY with a 64Ã—32, UTF-8 session at 115200 baud. The session uses the Cascadia Mono font (installed with Windows Terminal), because the status bar needs Braille glyphs that Courier New and Consolas don't have. With another font, set `HUD_BRAILLE 0` in `nes/display.h`. It falls back to a built-in PowerShell terminal if PuTTY isn't installed. Options:
+`play.bat` finds the LaunchPad's COM port and opens PuTTY with a 64Ã—32, UTF-8 session at 115200 baud. The session uses the **Cascadia Mono PL** font (Cascadia Code 2407 or newer, installed per user), because the picture uses Unicode octants (U+1CD00..), which Courier New, Consolas and older Cascadia versions don't have. With another font, set `DISPLAY_OCTANTS 0` in `nes/display.h` (half blocks). It falls back to a built-in PowerShell terminal if PuTTY isn't installed. Options:
 
 ```powershell
 .\play.bat inline

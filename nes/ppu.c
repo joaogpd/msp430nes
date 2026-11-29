@@ -24,6 +24,18 @@ static uint8_t        s_quad[512] = { 0 };
 #endif
 #pragma PERSISTENT(s_quad_s)
 static uint8_t        s_quad_s[512] = { 0 };
+#if DISPLAY_OCTANTS
+/* Dot tables. Background: per tile half (4x8 px = one terminal cell) 8 dots of 2x2 px, 2 bits each (dot (dx,dy) at
+ * bit 2*(dy*2+dx)); [0] = majority (ties to non-zero), [1] = any non-zero pixel lights the dot (status bar text). */
+#pragma PERSISTENT(s_bgd)
+static uint16_t       s_bgd[2][1024] = { { 0 }, { 0 } };
+/* Sprites: per tile 4x4 dots, 2 bits each, dot (dx,dy) at bit 2*(dy*4+dx); lit from SPR_DOT_THR non-zero pixels */
+#ifndef SPR_DOT_THR
+#define SPR_DOT_THR 2u
+#endif
+#pragma PERSISTENT(s_spd)
+static uint32_t       s_spd[512] = { 0 };
+#endif
 #pragma PERSISTENT(s_quad_h)
 static uint8_t        s_quad_h[512] = { 0 };
 #if HUD_BRAILLE
@@ -148,11 +160,18 @@ static void nt_dirty(uint16_t phys)
 }
 
 static void build_quads(void);
+#if DISPLAY_OCTANTS
+static void build_dots(void);
+#endif
 
 void ppu_reset(const uint8_t *chr_rom, bool vertical_mirror)
 {
     s_chr         = chr_rom;
-    if (s_chr) { build_quads(); }
+    if (s_chr) { build_quads();
+#if DISPLAY_OCTANTS
+        build_dots();
+#endif
+    }
     s_vert_mirror = vertical_mirror;
     s_ctrl        = 0u;
     s_mask        = 0u;
@@ -368,6 +387,61 @@ static uint8_t sample_dots(uint16_t chr_off, uint8_t qx, uint8_t qy)
 }
 #endif
 
+#if DISPLAY_OCTANTS
+/* Colour (0..3) of the 2x2 pixels at (px, py) of a tile: majority with ties to non-zero (thr 0), else the
+ * dominant non-zero colour if at least thr pixels are non-zero. Boot only. */
+static uint8_t pix_dot(uint16_t off, uint8_t px, uint8_t py, uint8_t thr)
+{
+    uint8_t n[4] = { 0u, 0u, 0u, 0u }, y, x, best = 1u;
+    for (y = 0u; y < 2u; y++)
+    {
+        for (x = 0u; x < 2u; x++)
+        {
+            uint8_t sh = (uint8_t)(7u - (px + x));
+            n[((s_chr[off + py + y] >> sh) & 1u) | (((s_chr[off + py + y + 8u] >> sh) & 1u) << 1)]++;
+        }
+    }
+    if (n[2] > n[best]) { best = 2u; }
+    if (n[3] > n[best]) { best = 3u; }
+    if (thr == 0u) { return (n[best] >= n[0]) ? best : 0u; }
+    return ((uint8_t)(n[1] + n[2] + n[3]) >= thr) ? best : 0u;
+}
+
+static void build_dots(void)
+{
+    uint16_t t;
+    for (t = 0u; t < 512u; t++)
+    {
+        uint16_t off = (uint16_t)(t << 4);
+        uint8_t  h, dx, dy;
+        uint32_t sd = 0u;
+        for (h = 0u; h < 2u; h++)
+        {
+            uint16_t a = 0u, b = 0u;
+            for (dy = 0u; dy < 4u; dy++)
+            {
+                for (dx = 0u; dx < 2u; dx++)
+                {
+                    uint8_t sh = (uint8_t)(((dy << 1) | dx) << 1);
+                    a |= (uint16_t)((uint16_t)pix_dot(off, (uint8_t)((h << 2) | (dx << 1)), (uint8_t)(dy << 1), 0u) << sh);
+                    b |= (uint16_t)((uint16_t)pix_dot(off, (uint8_t)((h << 2) | (dx << 1)), (uint8_t)(dy << 1), 1u) << sh);
+                }
+            }
+            s_bgd[0][(t << 1) | h] = a;
+            s_bgd[1][(t << 1) | h] = b;
+        }
+        for (dy = 0u; dy < 4u; dy++)
+        {
+            for (dx = 0u; dx < 4u; dx++)
+            {
+                sd |= (uint32_t)pix_dot(off, (uint8_t)(dx << 1), (uint8_t)(dy << 1), SPR_DOT_THR) << ((dy << 3) | (dx << 1));
+            }
+        }
+        s_spd[t] = sd;
+    }
+}
+#endif
+
 /* Quadrant colours of all 512 CHR tiles, 2 bits each: quadrant (qy*2+qx) at bits 2*(qy*2+qx) */
 static void build_quads(void)
 {
@@ -428,6 +502,7 @@ uint32_t ppu_prof_plan, ppu_prof_bg, ppu_prof_spr;
 uint16_t ppu_prof_full, ppu_prof_shift, ppu_prof_n;
 #endif
 
+#if !DISPLAY_OCTANTS
 /*
  * Draw cells c0..c1 of one display row (o1 == NULL), or of the two rows of a
  * tile (o0 = even cell row, o1 = odd one, ycell even), starting at scroll
@@ -515,6 +590,8 @@ static void render_hud_row(uint8_t hr, uint8_t bg_col)
 }
 #endif
 
+#endif
+
 /* Columns of table half nh (0/1) that are visible in a window starting at scroll xcell */
 static void vis_range(uint8_t xcell, uint8_t nh, uint8_t *lo, uint8_t *hi)
 {
@@ -529,6 +606,9 @@ static bool tile_dirty(uint8_t nt, uint8_t ty, uint8_t lo, uint8_t hi)
     return (s_ntr[p][ty] != 0u) && (s_cmin[p] <= hi) && (s_cmax[p] >= lo);
 }
 
+#if DISPLAY_OCTANTS
+#include "nes/ppu_oct.inc"
+#else
 static void render_sprites(uint8_t *fb)
 {
     bool     tall   = (s_ctrl & 0x20u) != 0u;
@@ -784,6 +864,7 @@ void ppu_frame_hint(frame_hint_t *h)
     h->x_split   = s_split_xcell;
     h->split_row = s_split_row;
     h->y         = s_top_ycell;
+    h->plan      = 0;
 #if HUD_BRAILLE
     h->hud_rows  = s_hud_rows;
     h->hud_dots  = s_hud_dots;
@@ -794,3 +875,4 @@ void ppu_frame_hint(frame_hint_t *h)
     h->hud_col   = 0;
 #endif
 }
+#endif
