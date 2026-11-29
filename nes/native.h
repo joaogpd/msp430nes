@@ -2,7 +2,7 @@
 #define NES_NATIVE_H_
 /* Native 256x240 mode: a terminal cell (128 x 60) is an octant of 2x4 NES pixels, one pixel per sub-block.
  * Everything big lives in one block of upper FRAM that the linker does not touch (lnk_msp430fr5994.cmd keeps
- * 0x29D00..0x42800 out of FRAM2); it is reached through a constant pointer. It is not initialised by the C
+ * 0x29C00..0x42800 out of FRAM2); it is reached through a constant pointer. It is not initialised by the C
  * runtime and lies in the MPU's read/execute segment, so main() makes that segment writable at boot. */
 #include <stdint.h>
 #include <stdbool.h>
@@ -13,9 +13,9 @@
 #define N_FB_SIZE  (256ul * 240ul)
 
 #ifdef __MSP430__
-#define NAT_MEM ((uint8_t *)0x29D00UL)
+#define NAT_MEM ((uint8_t *)0x29C00UL)
 #else
-#define NAT_MEM_SIZE 0x18B00UL
+#define NAT_MEM_SIZE 0x18C00UL
 extern uint8_t g_nat_mem[NAT_MEM_SIZE];
 #define NAT_MEM g_nat_mem
 #endif
@@ -31,5 +31,18 @@ extern uint8_t g_nat_mem[NAT_MEM_SIZE];
 #define NAT_DUSED   (NAT_MEM + 0x18880UL)                           /*    60: row has dirty flags */
 #define NAT_NW      ((uint16_t *)(NAT_MEM + 0x18900UL))             /*   256: scratch row (colours) */
 #define NAT_NM      (NAT_MEM + 0x18A00UL)                           /*   128: scratch row (patterns) */
+#define NAT_DLO     (NAT_MEM + 0x18B00UL)                           /*    60: per row, first / last cell with flag bit 0 (lo > hi = none) */
+#define NAT_DHI     (NAT_MEM + 0x18B40UL)
+#define NAT_OLO     (NAT_MEM + 0x18B80UL)                           /*    60: per row, first / last cell with flag bit 1 */
+#define NAT_OHI     (NAT_MEM + 0x18BC0UL)
+
+/* Own memset / memmove for the block: the C library's take 16-bit pointers in this data model and would truncate
+ * 0x29C00.. to 0x9C00.. (writing over low FRAM). Plain loops use the 20-bit pointer. */
+static inline void nat_set(uint8_t *p, uint8_t v, uint16_t n) { while (n-- != 0u) { *p++ = v; } }
+static inline void nat_move(uint8_t *d, const uint8_t *s, uint16_t n)
+{
+    if (d < s) { while (n-- != 0u) { *d++ = *s++; } }
+    else       { d += n; s += n; while (n-- != 0u) { *--d = *--s; } }
+}
 
 #endif

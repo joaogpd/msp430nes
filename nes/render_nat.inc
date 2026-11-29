@@ -98,9 +98,9 @@ static const char k_init_n[] = "\x1b[0m\x1b[?69h\x1b[1;128s\x1b[2J\x1b[H\x1b[?25
 
 static void display_init_n(void)
 {
-    memset(NAT_PREV, 0xFF, (size_t)N_W * N_ROWS * 2u);
-    memset(NAT_PREVM, 0xFF, (size_t)N_W * N_ROWS);
-    memset(NAT_POFF, 0, N_ROWS);
+    nat_set((uint8_t *)NAT_PREV, 0xFF, (uint16_t)(N_W * N_ROWS * 2u));
+    nat_set(NAT_PREVM, 0xFF, (uint16_t)(N_W * N_ROWS));
+    nat_set(NAT_POFF, 0, N_ROWS);
     *NAT_RESYNC = 0u;
     /* margins 1-128: a wider terminal's DCH/ICH then stay inside the picture */
     uart_write_all(UART_A0, k_init_n, (uint16_t)(sizeof(k_init_n) - 1u));
@@ -147,7 +147,7 @@ static void display_present_n(const uint8_t *fb, const frame_hint_t *hint)
         uint8_t   n0 = 0u;
         int8_t    d  = 0;
 
-        if (r == resync_row) { memset(pw, 0xFF, N_W * 2u); memset(pm, 0xFF, N_W); po = 0u; NAT_POFF[r] = 0u; }
+        if (r == resync_row) { nat_set((uint8_t *)pw, 0xFF, N_W * 2u); nat_set(pm, 0xFF, N_W); po = 0u; NAT_POFF[r] = 0u; }
         if (can_shift) { d = row_shift_n(r, hint); }
 
         if (!s_force && (r != resync_row) && (hint != 0) && (hint->plan != 0))
@@ -171,13 +171,19 @@ static void display_present_n(const uint8_t *fb, const frame_hint_t *hint)
                     for (c = c0; c < (uint8_t)(c0 + n); c++) { pw[(uint8_t)(c + po) & 127u] = 0xFFFFu; pm[(uint8_t)(c + po) & 127u] = 0xFFu; }
                 }
                 {
-                    bool scan = (hint->dused[r] != 0u);   /* only sprite / tile rows have flags to look at */
-                    uint8_t cend = scan ? (uint8_t)N_W : (uint8_t)(c0 + n);
-                    for (c = scan ? 0u : c0; c < cend; c++)
+                    /* look only at the span of flagged cells (and the cells that scrolled in) */
+                    uint8_t lo = (hint->dused[r] != 0u) ? NAT_DLO[r] : 255u;
+                    uint8_t hi = (hint->dused[r] != 0u) ? NAT_DHI[r] : 0u;
+                    if (pl != 0)
+                    {
+                        if (c0 < lo) { lo = c0; }
+                        if ((uint8_t)(c0 + n - 1u) > hi) { hi = (uint8_t)(c0 + n - 1u); }
+                    }
+                    for (c = lo; (c <= hi) && (c < N_W); c++)
                     {
                         uint8_t fg, bg, m;
                         uint8_t pi = (uint8_t)(c + po) & 127u;
-                        if (scan && ((fl[c] & 1u) == 0u) && ((uint8_t)(c - c0) >= n)) { continue; }
+                        if (((fl[c] & 1u) == 0u) && ((uint8_t)(c - c0) >= n)) { continue; }
                         cell_reduce_n(&fr[((uint8_t)(c + ro) & 127u) << 1], &fg, &bg, &m);
                         {
                             uint16_t w = (uint16_t)(fg | ((uint16_t)bg << 8));
@@ -231,18 +237,18 @@ static void display_present_n(const uint8_t *fb, const frame_hint_t *hint)
                 if (d > 0)
                 {
                     emit_csi_n(n, 'P');
-                    memmove(pw, pw + n, (size_t)(N_W - n) * 2u);
-                    memset(pw + (N_W - n), 0xFF, (size_t)n * 2u);
-                    memmove(pm, pm + n, (size_t)(N_W - n));
-                    memset(pm + (N_W - n), 0xFF, n);
+                    nat_move((uint8_t *)pw, (uint8_t *)(pw + n), (uint16_t)(N_W - n) * 2u);
+                    nat_set((uint8_t *)(pw + (N_W - n)), 0xFF, (uint16_t)n * 2u);
+                    nat_move(pm, pm + n, (uint16_t)(N_W - n));
+                    nat_set(pm + (N_W - n), 0xFF, n);
                 }
                 else
                 {
                     emit_ich(r, n);
-                    memmove(pw + n, pw, (size_t)(N_W - n) * 2u);
-                    memset(pw, 0xFF, (size_t)n * 2u);
-                    memmove(pm + n, pm, (size_t)(N_W - n));
-                    memset(pm, 0xFF, n);
+                    nat_move((uint8_t *)(pw + n), (uint8_t *)pw, (uint16_t)(N_W - n) * 2u);
+                    nat_set((uint8_t *)pw, 0xFF, (uint16_t)n * 2u);
+                    nat_move(pm + n, pm, (uint16_t)(N_W - n));
+                    nat_set(pm, 0xFF, n);
                 }
             }
         }

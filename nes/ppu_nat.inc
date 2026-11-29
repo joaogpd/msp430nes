@@ -44,9 +44,11 @@ static void build_native(void)
 
 void ppu_native_enter(void)
 {
-    memset(NAT_ROFF, 0, N_ROWS);
-    memset(NAT_DUSED, 0, N_ROWS);
-    memset(NAT_FLG, 0, (size_t)N_ROWS * N_W);
+    nat_set(NAT_ROFF, 0, N_ROWS);
+    nat_set(NAT_DUSED, 0, N_ROWS);
+    nat_set(NAT_FLG, 0, (uint16_t)(N_ROWS * N_W));
+    nat_set(NAT_DLO, 255, N_ROWS); nat_set(NAT_DHI, 0, N_ROWS);
+    nat_set(NAT_OLO, 255, N_ROWS); nat_set(NAT_OHI, 0, N_ROWS);
     memset(s_spr_rows, 0, sizeof(s_spr_rows));
     s_all_dirty = true;
 }
@@ -176,6 +178,8 @@ static void ppu_render_frame_n(uint8_t *fb)
     uint8_t bg_col = (uint8_t)(s_pal[0] & 0x3Fu);
     uint8_t *flg   = NAT_FLG;
     uint8_t *dused = NAT_DUSED;
+    uint8_t *dlo = NAT_DLO, *dhi = NAT_DHI, *olo = NAT_OLO, *ohi = NAT_OHI;
+#define MARK0(rr, cc) do { fl[cc] |= 1u; dused[rr] = 1u; if ((cc) < dlo[rr]) { dlo[rr] = (cc); } if ((cc) > dhi[rr]) { dhi[rr] = (cc); } } while (0)
     uint8_t *roff  = NAT_ROFF;
 
     for (n = 0u; n < 4u; n++) { s_ntb[n] = mirror_nt((uint16_t)(0x2000u + ((uint16_t)n << 10))); }
@@ -217,8 +221,8 @@ static void ppu_render_frame_n(uint8_t *fb)
         uint8_t *fl = &flg[(uint16_t)r * N_W];
         if (dused[r] != 0u)
         {
-            for (k = 0u; k < N_W; k++) { fl[k] &= (uint8_t)~1u; }
-            dused[r] = 0u;
+            for (k = dlo[r]; (k <= dhi[r]) && (k < N_W); k++) { fl[k] &= (uint8_t)~1u; }
+            dused[r] = 0u; dlo[r] = 255u; dhi[r] = 0u;
         }
         if (bg_on && (s_plan[r] != PLAN_FULL))
         {
@@ -240,25 +244,27 @@ static void ppu_render_frame_n(uint8_t *fb)
                     uint8_t c = (uint8_t)((uint8_t)((nh << 7) + (tx << 2)) - xb);
                     for (k = 0u; k < 4u; k++, c++)
                     {
-                        if (c < N_W) { fl[c] |= 1u; dused[r] = 1u; }
+                        if (c < N_W) { MARK0(r, c); }
                     }
                 }
             }
             if (s_pal_dirty != 0u)
             {
-                uint8_t c, xc = xb;
-                bool    pal_hit = false;
-                for (c = 0u; c < N_W; c++)
+                uint8_t c = 0u, xc = xb;
+                while (c < N_W)       /* one attribute lookup per tile (up to 4 cells) */
                 {
-                    uint8_t tx = (uint8_t)((xc & 0x7Fu) >> 2);
-                    if (((xc & 3u) == 0u) || (c == 0u))
+                    uint8_t  tx   = (uint8_t)((xc & 0x7Fu) >> 2);
+                    uint8_t  rl   = (uint8_t)(4u - (xc & 3u));
+                    uint16_t base = s_ntb[nt_y | (uint8_t)(xc >> 7)];
+                    uint8_t  attr = s_nt[base + 0x03C0u + ((uint16_t)(ty >> 2) << 3) + (tx >> 2)];
+                    if (((s_pal_dirty >> ((attr >> (((ty & 2u) << 1) | (tx & 2u))) & 3u)) & 1u) != 0u)
                     {
-                        uint16_t base = s_ntb[nt_y | (uint8_t)(xc >> 7)];
-                        uint8_t  attr = s_nt[base + 0x03C0u + ((uint16_t)(ty >> 2) << 3) + (tx >> 2)];
-                        pal_hit = ((s_pal_dirty >> ((attr >> (((ty & 2u) << 1) | (tx & 2u))) & 3u)) & 1u) != 0u;
+                        uint8_t j;
+                        for (j = 0u; (j < rl) && (c + j < N_W); j++) { uint8_t u = (uint8_t)(c + j); MARK0(r, u); }
                     }
-                    if (pal_hit) { fl[c] |= 1u; dused[r] = 1u; }
-                    xc = (uint8_t)(xc + 1u);
+                    c = (uint8_t)(c + rl);
+                    xc = (uint8_t)(xc + rl);
+                    if (c == 0u) { break; }
                 }
             }
         }
@@ -267,17 +273,18 @@ static void ppu_render_frame_n(uint8_t *fb)
             if (s_plan[r] != PLAN_FULL)
             {
                 uint8_t c;
-                for (c = 0u; c < N_W; c++)
+                for (c = olo[r]; (c <= ohi[r]) && (c < N_W); c++)
                 {
                     if ((fl[c] & 2u) != 0u)
                     {
                         int16_t nc = (int16_t)((int16_t)c - (int16_t)s_plan[r]);
                         fl[c] &= (uint8_t)~2u;
-                        if ((nc >= 0) && (nc < (int16_t)N_W)) { fl[nc] |= 1u; dused[r] = 1u; }
+                        if ((nc >= 0) && (nc < (int16_t)N_W)) { uint8_t u = (uint8_t)nc; MARK0(r, u); }
                     }
                 }
             }
-            for (k = 0u; k < N_W; k++) { fl[k] &= (uint8_t)~2u; }   /* (also the cells shifted out) */
+            for (k = olo[r]; (k <= ohi[r]) && (k < N_W); k++) { fl[k] &= (uint8_t)~2u; }   /* (also the cells shifted out) */
+            olo[r] = 255u; ohi[r] = 0u;
             s_spr_rows[r] = 0u;
         }
     }
@@ -304,7 +311,9 @@ static void ppu_render_frame_n(uint8_t *fb)
                 for (c = c0; c <= c1; c++)
                 {
                     fl[c] |= 2u;
-                    if (s_plan[k] != PLAN_FULL) { fl[c] |= 1u; dused[k] = 1u; }
+                    if (c < olo[k]) { olo[k] = c; }
+                    if (c > ohi[k]) { ohi[k] = c; }
+                    if (s_plan[k] != PLAN_FULL) { MARK0(k, c); }
                 }
             }
         }
@@ -321,7 +330,7 @@ static void ppu_render_frame_n(uint8_t *fb)
         if ((pl == 0) && (dused[r] == 0u)) { continue; }
         if (!bg_on)
         {
-            memset(out, bg_col, 4u * N_PW);
+            nat_set(out, bg_col, 4u * N_PW);
         }
         else if (pl == PLAN_FULL)
         {
@@ -339,8 +348,8 @@ static void ppu_render_frame_n(uint8_t *fb)
             if (dused[r] != 0u)    /* restore the background where sprites were (runs of flagged cells) */
             {
                 const uint8_t *fl = &flg[(uint16_t)r * N_W];
-                uint8_t c = 0u;
-                while (c < N_W)
+                uint8_t c = dlo[r];
+                while ((c <= dhi[r]) && (c < N_W))
                 {
                     uint8_t c0;
                     if ((fl[c] & 1u) == 0u) { c++; continue; }
