@@ -52,20 +52,22 @@ class Screen:
         self.ch = [[" "] * W for _ in range(H)]
         self.fg = [[7] * W for _ in range(H)]
         self.bg = [[0] * W for _ in range(H)]
+        self.dots = [[0] * W for _ in range(H)]
         self.r = self.c = 0
         self.wrap = False
         self.sfg, self.sbg = 7, 0
 
     def _blank(self, r, c):
-        self.ch[r][c], self.fg[r][c], self.bg[r][c] = " ", self.sfg, self.sbg
+        self.ch[r][c], self.fg[r][c], self.bg[r][c], self.dots[r][c] = " ", self.sfg, self.sbg, 0
 
-    def _put(self, ch):
+    def _put(self, ch, dots=0):
         if self.wrap:
             self.c, self.r, self.wrap = 0, self.r + 1, False
         if self.r >= H:          # would scroll the picture: ignore, but count it
             self.warnings += 1
             return
         self.ch[self.r][self.c], self.fg[self.r][self.c], self.bg[self.r][self.c] = ch, self.sfg, self.sbg
+        self.dots[self.r][self.c] = dots
         if self.c == W - 1:
             self.wrap = True
         else:
@@ -82,9 +84,9 @@ class Screen:
             self.c = min(self.c + p0, W - 1)
             self.wrap = False
         elif final in "P@" and self.r < H:
-            row = (self.ch[self.r], self.fg[self.r], self.bg[self.r])
+            row = (self.ch[self.r], self.fg[self.r], self.bg[self.r], self.dots[self.r])
             self.wrap = False
-            for arr, fill in zip(row, (" ", self.sfg, self.sbg)):
+            for arr, fill in zip(row, (" ", self.sfg, self.sbg, 0)):
                 if final == "P":
                     arr[self.c:] = arr[self.c + p0:] + [fill] * min(p0, W - self.c)
                 else:
@@ -147,7 +149,10 @@ class Screen:
                 self._put(" ")
                 i += 1
             elif b == 0xE2 and i + 2 < n:
-                self._put("U" if data[i + 2] == 0x80 else "L")
+                if data[i + 1] == 0x96:
+                    self._put("U" if data[i + 2] == 0x80 else "L")
+                else:   # Braille U+2800..28FF: 2x4 dots
+                    self._put("B", ((data[i + 1] - 0xA0) << 6) | (data[i + 2] - 0x80))
                 i += 3
             else:
                 i += 1
@@ -160,6 +165,28 @@ class Screen:
                 ch, f, b = self.ch[r][c], self.fg[r][c], self.bg[r][c]
                 top, bot = (f, b) if ch == "U" else (b, f) if ch == "L" else (b, b)
                 px[2 * r][c], px[2 * r + 1][c] = top, bot
+        return px
+
+
+    def pixels_hi(self):
+        """128x120 grid of palette indices (2 columns and 4 rows per cell; Braille dots at full detail)."""
+        px = [[0] * (2 * W) for _ in range(H * 4)]
+        # Braille dot bit -> (column, row)
+        pos = {0: (0, 0), 1: (0, 1), 2: (0, 2), 3: (1, 0), 4: (1, 1), 5: (1, 2), 6: (0, 3), 7: (1, 3)}
+        for r in range(H):
+            for c in range(W):
+                ch, f, b = self.ch[r][c], self.fg[r][c], self.bg[r][c]
+                cell = [[b] * 2 for _ in range(4)]
+                if ch == "B":
+                    for bit, (dx, dy) in pos.items():
+                        if self.dots[r][c] >> bit & 1:
+                            cell[dy][dx] = f
+                elif ch in "UL":
+                    top, bot = (f, b) if ch == "U" else (b, f)
+                    cell = [[top] * 2, [top] * 2, [bot] * 2, [bot] * 2]
+                for dy in range(4):
+                    for dx in range(2):
+                        px[4 * r + dy][2 * c + dx] = cell[dy][dx]
         return px
 
 
@@ -188,7 +215,7 @@ def decode_and_report(data, label):
     titles = [m.decode("utf-8", "replace") for m in re.findall(rb"\x1b\][02];([^\x07\x1b]*)", data)]
     os.makedirs(OUT, exist_ok=True)
     png = os.path.join(OUT, "screen.png")
-    write_png(png, scr.pixels())
+    write_png(png, scr.pixels_hi(), 4)
     with open(os.path.join(OUT, "stats.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(titles) + "\n")
     print(f"{label}: {len(data)} bytes, {len(titles)} title updates"

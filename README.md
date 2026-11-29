@@ -13,11 +13,11 @@ Work in progress. Mapper 0 (NROM) games only; tested with one game so far.
 | | |
 |---|---|
 | CPU | official 6502 opcodes through a 256-entry handler table; unofficial opcodes are NOPs of the right length |
-| Picture | incremental (only changed rows are redrawn): background with scroll and a status-bar split at sprite 0, sprites (8×8 and 8×16, flips, priority), each 4×4 NES-pixel block downsampled to its majority colour (status bar: a block lights up from 6 foreground pixels, so glyphs stay solid) |
+| Picture | incremental (only changed rows are redrawn): background with scroll and a status-bar split at sprite 0, sprites (8×8 and 8×16, flips, priority), each 4×4 NES-pixel block downsampled to its majority colour ; the status bar (rows above the sprite 0 split) is drawn as Braille cells, 2×4 dots of 2×2 NES pixels each, so the digits and letters are readable (needs a font with Braille glyphs; `HUD_BRAILLE 0` in `nes/display.h` switches back to half blocks) |
 | Output | only changed cells are sent; rows are shifted with Delete/Insert Character when the playfield scrolls |
 | Input | keyboard over UART with hold timing and toggle keys; LaunchPad buttons S1 = Start, S2 = A |
 | Sound | not yet (planned, see [ROADMAP.md](ROADMAP.md)) |
-| Speed | about 62–78% of real speed while walking at 18–22 pictures per second (render 6–8 ms + encode 9–14 ms per picture), 80%+ standing |
+| Speed | about 55–70% of real speed while walking at 16–20 pictures per second (render 6–8 ms + encode 9–14 ms per picture), 80%+ standing |
 
 Measured numbers, the architecture and the plan are in [ROADMAP.md](ROADMAP.md).
 

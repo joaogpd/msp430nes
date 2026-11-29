@@ -14,6 +14,9 @@ static const uint8_t k_nes_to_ansi[64] = {
 /* One word per cell: ANSI top colour | bottom colour << 8; 0xFFFF = unknown (never a real pair) */
 #pragma PERSISTENT(s_prev)
 static uint16_t s_prev[DISP_W * (DISP_H / 2u)] = { 0 };
+/* Braille dots last sent to the first HUD_MAX_ROWS rows (0 = a plain half-block cell) */
+#pragma PERSISTENT(s_prev_d)
+static uint8_t s_prev_d[HUD_MAX_ROWS * DISP_W] = { 0 };
 #pragma PERSISTENT(s_tx_scratch)
 static char s_tx_scratch[256] = { 0 };
 static uint32_t s_tx_bytes;
@@ -155,9 +158,20 @@ static void emit_cell_char(uint8_t t, uint8_t b)
     s_cc++;
 }
 
+/* Braille cell U+2800 + dots: lit dots in the foreground colour */
+static void emit_braille(uint8_t fg, uint8_t bg, uint8_t dots)
+{
+    bool nf = (s_cur_fg != fg);
+    bool nb = (s_cur_bg != bg);
+    if (nf || nb) { emit_sgr(nf, fg, nb, bg); s_cur_fg = fg; s_cur_bg = bg; }
+    emit('\xE2'); emit((char)(0xA0u | (dots >> 6))); emit((char)(0x80u | (dots & 0x3Fu)));
+    s_cc++;
+}
+
 void display_init(void)
 {
     memset(s_prev, 0xFF, sizeof(s_prev));
+    memset(s_prev_d, 0xFF, sizeof(s_prev_d));
     const char *init = "\x1b[0m\x1b[2J\x1b[H\x1b[?25l";
     uart_write_all(UART_A0, init, (uint16_t)strlen(init));
     s_cur_fg = 0xFFu; s_cur_bg = 0xFFu;
@@ -185,6 +199,7 @@ void display_present(const uint8_t *fb, const frame_hint_t *hint)
 {
     uint8_t  r, c;
     uint16_t nw[DISP_W];
+    uint8_t  nd[DISP_W];
     bool     can_shift = (hint != 0) && s_have_hint && (hint->y == s_hint.y);
     uint8_t  resync_row = 0xFFu;
 
@@ -200,14 +215,32 @@ void display_present(const uint8_t *fb, const frame_hint_t *hint)
         uint16_t *pw = &s_prev[(uint16_t)((uint16_t)r * DISP_W)];
         uint8_t  n0 = 0u;
         int8_t   d  = can_shift ? row_shift(r, hint) : 0;
+        uint8_t *pd = (r < HUD_MAX_ROWS) ? &s_prev_d[(uint16_t)((uint16_t)r * DISP_W)] : 0;
+        bool     hud = (hint != 0) && (r < hint->hud_rows);
 
         if (r == resync_row) { memset(pw, 0xFF, DISP_W * 2u); }
+        if (hud) { d = 0; }
 
         for (c = 0u; c < DISP_W; c++)
         {
-            uint16_t w = (uint16_t)(k_nes_to_ansi[ft[c] & 0x3Fu] | ((uint16_t)k_nes_to_ansi[fbm[c] & 0x3Fu] << 8));
+            uint16_t w;
+            uint8_t  dt = 0u;
+            if (hud)
+            {
+                uint16_t col = hint->hud_col[(uint16_t)r * DISP_W + c];
+                uint8_t  fa  = k_nes_to_ansi[col & 0x3Fu];
+                uint8_t  ba  = k_nes_to_ansi[(col >> 8) & 0x3Fu];
+                dt = hint->hud_dots[(uint16_t)r * DISP_W + c];
+                if ((dt == 0u) || (fa == ba)) { dt = 0u; fa = ba; }
+                w = (uint16_t)(fa | ((uint16_t)ba << 8));
+            }
+            else
+            {
+                w = (uint16_t)(k_nes_to_ansi[ft[c] & 0x3Fu] | ((uint16_t)k_nes_to_ansi[fbm[c] & 0x3Fu] << 8));
+            }
             nw[c] = w;
-            n0 += (uint8_t)(pw[c] != w);
+            nd[c] = dt;
+            n0 += (uint8_t)((pw[c] != w) || ((pd != 0) && (pd[c] != dt)));
         }
 
         if (n0 == 0u) { continue; }   /* row unchanged: nothing to shift or send */
@@ -246,11 +279,13 @@ void display_present(const uint8_t *fb, const frame_hint_t *hint)
         for (c = 0u; c < DISP_W; c++)
         {
             uint16_t w = nw[c];
-            if (pw[c] == w) { continue; }
+            if ((pw[c] == w) && ((pd == 0) || (pd[c] == nd[c]))) { continue; }
             pw[c] = w;
+            if (pd != 0) { pd[c] = nd[c]; }
             flush_if_needed();
             move_to(r, c, true);
-            emit_cell_char((uint8_t)w, (uint8_t)(w >> 8));
+            if (nd[c] != 0u) { emit_braille((uint8_t)w, (uint8_t)(w >> 8), nd[c]); }
+            else             { emit_cell_char((uint8_t)w, (uint8_t)(w >> 8)); }
         }
     }
 

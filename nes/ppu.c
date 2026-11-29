@@ -17,6 +17,23 @@ static uint8_t        s_quad[512] = { 0 };
  * foreground pixels instead of a majority, so thin glyph strokes survive. */
 #pragma PERSISTENT(s_quad_h)
 static uint8_t        s_quad_h[512] = { 0 };
+#if HUD_BRAILLE
+/* Per tile: 4x4 dots of 2x2 pixels (dot lit from DOT_THRESH of 4 pixels; quadrant q = qy*2+qx at bits 4q,
+ * dot (dx,dy) at bit dy*2+dx), and the dominant non-zero colour of each quadrant (2 bits). */
+#define DOT_THRESH 2u
+#pragma PERSISTENT(s_dots)
+static uint16_t       s_dots[512] = { 0 };
+#pragma PERSISTENT(s_ink)
+static uint8_t        s_ink[512] = { 0 };
+#pragma PERSISTENT(s_hud_dots)
+static uint8_t        s_hud_dots[HUD_MAX_ROWS * DISP_W] = { 0 };
+#pragma PERSISTENT(s_hud_col)
+static uint16_t       s_hud_col[HUD_MAX_ROWS * DISP_W] = { 0 };
+static uint8_t        s_hud_rows;
+/* Braille dot bits of a quadrant's 2x2 dots when it is the top / bottom half of a cell */
+static const uint8_t k_bt[16] = { 0, 1, 8, 9, 2, 3, 10, 11, 16, 17, 24, 25, 18, 19, 26, 27 };
+static const uint8_t k_bb[16] = { 0, 4, 32, 36, 64, 68, 96, 100, 128, 132, 160, 164, 192, 196, 224, 228 };
+#endif
 #ifndef HUD_THRESH
 #define HUD_THRESH 6u
 #endif
@@ -318,6 +335,30 @@ static uint8_t sample_tile_quad(uint16_t chr_off, uint8_t qx, uint8_t qy, uint8_
     return (bn >= n0) ? best : 0u;
 }
 
+#if HUD_BRAILLE
+/* 2x2 dots of the 4x4 quadrant (qx, qy) of an 8x8 tile */
+static uint8_t sample_dots(uint16_t chr_off, uint8_t qx, uint8_t qy)
+{
+    const uint8_t *p = &s_chr[chr_off + ((uint16_t)qy << 2)];
+    uint8_t shift = (qx == 0u) ? 4u : 0u;
+    uint8_t d = 0u, dy, dx, r;
+    for (dy = 0u; dy < 2u; dy++)
+    {
+        for (dx = 0u; dx < 2u; dx++)
+        {
+            uint8_t n = 0u;
+            for (r = 0u; r < 2u; r++)
+            {
+                uint8_t v = (uint8_t)((uint8_t)(p[(dy << 1) + r] | p[(dy << 1) + r + 8u]) >> shift);
+                n = (uint8_t)(n + ((v >> (3u - (dx << 1))) & 1u) + ((v >> (2u - (dx << 1))) & 1u));
+            }
+            if (n >= DOT_THRESH) { d |= (uint8_t)(1u << ((dy << 1) | dx)); }
+        }
+    }
+    return d;
+}
+#endif
+
 /* Quadrant colours of all 512 CHR tiles, 2 bits each: quadrant (qy*2+qx) at bits 2*(qy*2+qx) */
 static void build_quads(void)
 {
@@ -333,6 +374,19 @@ static void build_quads(void)
         }
         s_quad[t] = v;
         s_quad_h[t] = h;
+#if HUD_BRAILLE
+        {
+            uint16_t dv = 0u;
+            uint8_t  iv = 0u;
+            for (q = 0u; q < 4u; q++)
+            {
+                dv |= (uint16_t)((uint16_t)sample_dots(off, (uint8_t)(q & 1u), (uint8_t)(q >> 1)) << (q << 2));
+                iv |= (uint8_t)(sample_tile_quad(off, (uint8_t)(q & 1u), (uint8_t)(q >> 1), 1u) << (q << 1));
+            }
+            s_dots[t] = dv;
+            s_ink[t]  = iv;
+        }
+#endif
     }
 }
 
@@ -347,7 +401,10 @@ static void build_quads(void)
 static uint16_t s_ntb[4];          /* offset in s_nt of each of the 4 logical nametables */
 static uint8_t  s_bgc[4][4];       /* [palette][colour] -> fb value (bg colour, or palette | opaque flag) */
 static const uint8_t *s_qtab;       /* quadrant table of the rows being drawn (s_quad or s_quad_h) */
-static uint16_t s_bgt;             /* background pattern table base (tile index) */
+static uint16_t s_bgt;
+#if HUD_BRAILLE
+static uint8_t  s_hud_need;        /* bit per HUD terminal row whose Braille cells must be recomputed */
+#endif             /* background pattern table base (tile index) */
 static int8_t   s_plan[DISP_H];    /* 0 = keep row, PLAN_FULL = redraw, else horizontal shift in cells */
 static uint8_t  s_spr_rows[DISP_H];/* rows covered by sprites at the last render */
 
@@ -406,6 +463,46 @@ static void draw_cells(uint8_t *o0, uint8_t *o1, uint8_t xbase, uint8_t c0, uint
         xc &= 0x7Fu;
     }
 }
+
+#if HUD_BRAILLE
+/* Braille cells of terminal row hr (picture rows 2hr, 2hr+1), at the top scroll position */
+static void render_hud_row(uint8_t hr, uint8_t bg_col)
+{
+    uint8_t c, k;
+    for (c = 0u; c < DISP_W; c++)
+    {
+        uint8_t xc = (uint8_t)((s_top_xcell + c) & 0x7Fu);
+        uint8_t nib[2], fgc = bg_col;
+        bool    have_fg = false;
+        for (k = 0u; k < 2u; k++)
+        {
+            uint8_t  yc   = (uint8_t)(s_top_ycell + (hr << 1) + k);
+            uint8_t  nt_y;
+            uint8_t  ty, tx, qi, ink;
+            uint16_t base;
+            uint8_t  tile, attr;
+            if (yc >= 120u) { yc = (uint8_t)(yc - 120u); }
+            nt_y = (yc >= 60u) ? 2u : 0u;
+            if (nt_y != 0u) { yc = (uint8_t)(yc - 60u); }
+            ty   = (uint8_t)(yc >> 1);
+            tx   = (uint8_t)((xc & 0x3Fu) >> 1);
+            base = s_ntb[nt_y | (uint8_t)(xc >> 6)];
+            tile = s_nt[base + ((uint16_t)ty << 5) + tx];
+            attr = s_nt[base + 0x03C0u + ((uint16_t)(ty >> 2) << 3) + (tx >> 2)];
+            qi   = (uint8_t)(((yc & 1u) << 1) | (xc & 1u));
+            nib[k] = (uint8_t)((s_dots[s_bgt + tile] >> (qi << 2)) & 15u);
+            ink  = (uint8_t)((s_ink[s_bgt + tile] >> (qi << 1)) & 3u);
+            if ((ink != 0u) && !have_fg)
+            {
+                fgc = (uint8_t)(s_bgc[(attr >> (((ty & 2u) << 1) | (tx & 2u))) & 3u][ink] & 0x3Fu);
+                have_fg = true;
+            }
+        }
+        s_hud_dots[(uint16_t)hr * DISP_W + c] = (uint8_t)(k_bt[nib[0]] | k_bb[nib[1]]);
+        s_hud_col[(uint16_t)hr * DISP_W + c]  = (uint16_t)(fgc | ((uint16_t)bg_col << 8));
+    }
+}
+#endif
 
 /* Columns of table half nh (0/1) that are visible in a window starting at scroll xcell */
 static void vis_range(uint8_t xcell, uint8_t nh, uint8_t *lo, uint8_t *hi)
@@ -542,6 +639,15 @@ void ppu_render_frame(uint8_t *fb)
         }
     }
 
+#if HUD_BRAILLE
+    s_hud_rows = (bg_on && (s_split_row < DISP_H)) ? (uint8_t)(s_split_row >> 1) : 0u;
+    if (s_hud_rows > HUD_MAX_ROWS) { s_hud_rows = HUD_MAX_ROWS; }
+    for (r = 0u; r < s_hud_rows; r++)
+    {
+        s_hud_need |= (uint8_t)((all || (s_plan[r << 1] != 0) || (s_plan[(r << 1) + 1u] != 0)) ? (1u << r) : 0u);
+    }
+#endif
+
     /* Rows holding sprites now or at the last render are redrawn */
     {
         uint8_t h = ((s_ctrl & 0x20u) != 0u) ? 4u : 2u;
@@ -627,6 +733,13 @@ void ppu_render_frame(uint8_t *fb)
             while (step-- != 0u) { ycell = (ycell >= 119u) ? 0u : (uint8_t)(ycell + 1u); }
         }
     }
+#if HUD_BRAILLE
+    for (r = 0u; r < s_hud_rows; r++)
+    {
+        if ((s_hud_need & (1u << r)) != 0u) { render_hud_row(r, bg_col); }
+    }
+    s_hud_need = 0u;
+#endif
 #ifdef PPU_PROF
     uint32_t t2 = timer_cyc_now();
     ppu_prof_bg += t2 - t1;
@@ -660,4 +773,13 @@ void ppu_frame_hint(frame_hint_t *h)
     h->x_split   = s_split_xcell;
     h->split_row = s_split_row;
     h->y         = s_top_ycell;
+#if HUD_BRAILLE
+    h->hud_rows  = s_hud_rows;
+    h->hud_dots  = s_hud_dots;
+    h->hud_col   = s_hud_col;
+#else
+    h->hud_rows  = 0u;
+    h->hud_dots  = 0;
+    h->hud_col   = 0;
+#endif
 }

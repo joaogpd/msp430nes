@@ -16,17 +16,17 @@
 
 #define W 64
 #define H 30
-static uint8_t g_ch[H][W], g_fg[H][W], g_bg[H][W];
+static uint8_t g_ch[H][W], g_fg[H][W], g_bg[H][W], g_dots[H][W];
 static int vr, vc, wrap; static uint8_t sfg = 7, sbg = 0;
 static uint8_t g_stream[1 << 16]; static int g_n;
 void uart_write_all(uart_id_t id, const void *d, uint16_t n) { memcpy(g_stream + g_n, d, n); g_n += n; }
 bool uart_tx_idle(uart_id_t id) { return true; }
 
-static void blank(int r, int c) { g_ch[r][c] = ' '; g_fg[r][c] = sfg; g_bg[r][c] = sbg; }
-static void put(uint8_t ch)
+static void blank(int r, int c) { g_ch[r][c] = ' '; g_fg[r][c] = sfg; g_bg[r][c] = sbg; g_dots[r][c] = 0; }
+static void put(uint8_t ch, uint8_t dots)
 {
     if (wrap) { vc = 0; vr++; wrap = 0; if (vr >= H) { fprintf(stderr, "scrolled!\n"); exit(2); } }
-    g_ch[vr][vc] = ch; g_fg[vr][vc] = sfg; g_bg[vr][vc] = sbg;
+    g_ch[vr][vc] = ch; g_fg[vr][vc] = sfg; g_bg[vr][vc] = sbg; g_dots[vr][vc] = dots;
     if (vc == W - 1) wrap = 1; else vc++;
 }
 static void decode(const uint8_t *s, int n)
@@ -41,8 +41,8 @@ static void decode(const uint8_t *s, int n)
             np++; uint8_t f = s[i++]; int p0 = p[0] ? p[0] : 1;
             if (f == 'H') { vr = (p[0] ? p[0] : 1) - 1; vc = (np > 1 && p[1] ? p[1] : 1) - 1; wrap = 0; if (vr >= H || vc >= W) { fprintf(stderr, "cup oob\n"); exit(2);} }
             else if (f == 'C') { if (wrap) { fprintf(stderr, "CUF in wrap\n"); } vc += p0; if (vc > W - 1) vc = W - 1; wrap = 0; }
-            else if (f == 'P') { wrap = 0; for (int c = vc; c < W; c++) { if (c + p0 < W) { g_ch[vr][c] = g_ch[vr][c + p0]; g_fg[vr][c] = g_fg[vr][c + p0]; g_bg[vr][c] = g_bg[vr][c + p0]; } else blank(vr, c); } }
-            else if (f == '@') { wrap = 0; for (int c = W - 1; c >= vc; c--) { if (c - p0 >= vc) { g_ch[vr][c] = g_ch[vr][c - p0]; g_fg[vr][c] = g_fg[vr][c - p0]; g_bg[vr][c] = g_bg[vr][c - p0]; } else blank(vr, c); } }
+            else if (f == 'P') { wrap = 0; for (int c = vc; c < W; c++) { if (c + p0 < W) { g_ch[vr][c] = g_ch[vr][c + p0]; g_fg[vr][c] = g_fg[vr][c + p0]; g_bg[vr][c] = g_bg[vr][c + p0]; g_dots[vr][c] = g_dots[vr][c + p0]; } else blank(vr, c); } }
+            else if (f == '@') { wrap = 0; for (int c = W - 1; c >= vc; c--) { if (c - p0 >= vc) { g_ch[vr][c] = g_ch[vr][c - p0]; g_fg[vr][c] = g_fg[vr][c - p0]; g_bg[vr][c] = g_bg[vr][c - p0]; g_dots[vr][c] = g_dots[vr][c - p0]; } else blank(vr, c); } }
             else if (f == 'J') { sfg = 7; for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) blank(r, c); }
             else if (f == 'm') {
                 if (!have) { sfg = 7; sbg = 0; }
@@ -54,8 +54,9 @@ static void decode(const uint8_t *s, int n)
             } else { fprintf(stderr, "bad csi %c\n", f); exit(2); }
         } else if (b == '\r') { vc = 0; wrap = 0; i++; }
         else if (b == '\n') { vr++; if (vr >= H) { fprintf(stderr, "LF scrolled\n"); exit(2);} i++; }
-        else if (b == ' ') { put(' '); i++; }
-        else if (b == 0xE2) { put(s[i + 2] == 0x80 ? 'U' : 'L'); i += 3; }
+        else if (b == ' ') { put(' ', 0); i++; }
+        else if (b == 0xE2 && s[i + 1] == 0x96) { put(s[i + 2] == 0x80 ? 'U' : 'L', 0); i += 3; }
+        else if (b == 0xE2 && s[i + 1] >= 0xA0 && s[i + 1] <= 0xA3) { put('B', (uint8_t)(((s[i + 1] - 0xA0) << 6) | (s[i + 2] - 0x80))); i += 3; }
         else { fprintf(stderr, "bad byte %02x\n", b); exit(2); }
     }
 }
@@ -95,6 +96,13 @@ int main(int argc, char **argv)
         for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
             uint8_t t = k_nes_to_ansi[fb[(2 * r) * 64 + c] & 63], b = k_nes_to_ansi[fb[(2 * r + 1) * 64 + c] & 63];
             int ok;
+            if (r < h.hud_rows) {
+                uint16_t col = h.hud_col[r * 64 + c]; uint8_t fa = k_nes_to_ansi[col & 63], ba = k_nes_to_ansi[(col >> 8) & 63], dt = h.hud_dots[r * 64 + c];
+                if (dt == 0 || fa == ba) ok = g_ch[r][c] == ' ' && g_bg[r][c] == ba;
+                else ok = g_ch[r][c] == 'B' && g_fg[r][c] == fa && g_bg[r][c] == ba && g_dots[r][c] == dt;
+                if (!ok && bad++ < 5) fprintf(stderr, "HUD MISMATCH f%d r%d c%d\n", f, r, c);
+                continue;
+            }
             if (t == b) ok = (g_bg[r][c] == t) && (g_ch[r][c] == ' ' || g_fg[r][c] == t || 1) && (g_ch[r][c] == ' ');
             else if (g_ch[r][c] == 'U') ok = g_fg[r][c] == t && g_bg[r][c] == b;
             else ok = (g_ch[r][c] == 'L') && g_bg[r][c] == t && g_fg[r][c] == b;
