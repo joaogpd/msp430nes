@@ -59,6 +59,29 @@ Latest numbers: walking right 63–80% (38–48 fps); standing 100%; render 4–
 
 The night used about 31% of a 5-hour window (13% → 44%) and about 4 points of the weekly limit (39% → 43%). The fallback scheduled tasks weren't needed. The 8:00 report task will see this file and do nothing.
 
+## Morning: graphics fidelity
+
+You looked at the picture and found it very bad, so the morning went into fidelity, while keeping speed.
+
+| Step | Commit | Speed walking | Pictures/s | Picture |
+|---|---|---|---|---|
+| Start of morning | `9559f95` | 63–80% | 17–24 | 64×60, 16 colours, blobby sprites |
+| 256 colours | `24135a0` | 55–63% | 12–20 | Real NES colours (brown ground, NES-blue sky) |
+| Sprite table | `936993d` | similar | similar | Sprites keep their outline |
+| Octants | `bc633b6` | 42–55% | 11–16 | **128×120**: each cell is 2×4 solid sub-blocks, 2 colours per cell; bricks, clouds, Mario and enemies readable |
+| Octant speed-up | `4ec82e7` | **73–93%** | **11–28** | Same picture |
+
+
+- **Font:** octants need **Cascadia Mono PL** (Cascadia Code 2407.24). It's installed for your user, and `play.bat` selects it. With another font, set `DISPLAY_OCTANTS 0` in `nes/display.h` for half blocks.
+- **Glyph table:** `tools/gen_octants.py` builds it from Unicode 16 data. 4 single-dot patterns have no glyph and snap to the nearest 2-dot pattern.
+- **Where the speed came back from:** the renderer now only recomputes cells that changed:
+  - sprite cells, old and new positions,
+  - cells showing tiles the game rewrote,
+  - tiles using a palette entry that changed.
+  
+  Horizontal scroll moves no data: each row is a ring buffer, and only the newly exposed column is drawn and sent.
+- **Verified:** the host check (the decoded terminal grid equals the framebuffer) has 0 mismatches. On the board, I confirmed 74–93% speed at 11–28 pictures per second while moving right.
+
 ## Suggested next steps
 
 1. **Play it** and check the status bar and the feel at the new speed. Tell me what's off.
