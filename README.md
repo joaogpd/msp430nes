@@ -1,0 +1,135 @@
+# msp430nes
+
+An NES emulator that runs on a **TI MSP430FR5994 LaunchPad**: a 16 MHz, 16-bit microcontroller with 8 KB of SRAM and 256 KB of FRAM.
+
+The board does everything: 6502 CPU, picture processing, rendering and input. It sends the picture over the LaunchPad's UART to a terminal (PuTTY) as coloured ANSI half-block characters (64×60 pixels, 16 colours) and reads the keyboard back over the same UART. No PC-side software is needed beyond a terminal.
+
+> **No game data is included.** You need a ROM you have dumped yourself (see [ROM](#rom)).
+
+## Status
+
+Work in progress. Mapper 0 (NROM) games only; tested with one game so far.
+
+| | |
+|---|---|
+| CPU | official 6502 opcodes through a 256-entry handler table; unofficial opcodes are NOPs of the right length |
+| Picture | background with scroll and a status-bar split at sprite 0, sprites (8×8 and 8×16, flips, priority), each 4×4 NES-pixel block downsampled to its majority colour |
+| Output | only changed cells are sent; rows are shifted with Delete/Insert Character when the playfield scrolls |
+| Input | keyboard over UART with hold timing and toggle keys; LaunchPad buttons S1 = Start, S2 = A |
+| Sound | not yet (planned, see [ROADMAP.md](ROADMAP.md)) |
+| Speed | about 40–70% of real speed, depending on how often a picture is drawn; drawing a picture is the current bottleneck |
+
+Measured numbers, the architecture and the plan are in [ROADMAP.md](ROADMAP.md).
+
+## Hardware
+
+- MSP-EXP430FR5994 LaunchPad, connected by USB. The on-board debugger provides both flashing and the "MSP Application UART1" COM port.
+- That's all. A real NES controller isn't supported yet.
+
+## Software
+
+- Code Composer Studio 12.5 with the TI MSP430 compiler 21.6.1 (default install: `C:\ti\ccs1250`).
+- Python 3, to convert the ROM.
+- PuTTY (recommended), or the built-in PowerShell terminal in `tools/launch_terminal.ps1`.
+- Optional: gcc (e.g. MSYS2) for the PC test harness.
+
+## ROM
+
+The emulator compiles the game into the firmware as `nes/rom_data.h`, which is gitignored. Generate it from your own iNES dump of a Mapper 0 (NROM) cartridge:
+
+```powershell
+python tools/nes2h.py path\to\your_game.nes nes/rom_data.h
+```
+
+The script rejects other mappers. `tools/roms/*.nes` is gitignored if you want to keep the dump next to the project.
+
+## Build
+
+**In CCS:** import the folder as a CCS project and build the **Debug** configuration.
+
+**From the command line:**
+
+```powershell
+cd Debug
+C:\ti\ccs1250\ccs\utils\bin\gmake.exe all
+```
+
+The generated makefile doesn't track header-only modules such as `nes/input.h`. After editing one, touch the `.c` file that includes it (e.g. `main.c`), or the build stays stale.
+
+## Flash
+
+From CCS (Debug or Run → Load), or from the command line in the project root:
+
+```powershell
+C:\ti\ccs1250\ccs\ccs_base\DebugServer\bin\DSLite.exe flash -c targetConfigs/MSP430FR5994.ccxml -e -f -v Debug/nes.out
+```
+
+Close any CCS debug session first, since it holds the debug probe.
+
+## Play
+
+```powershell
+.\play.bat
+```
+
+`play.bat` finds the LaunchPad's COM port and opens PuTTY with a 64×32, UTF-8 session at 115200 baud. It falls back to a built-in PowerShell terminal if PuTTY isn't installed. Options:
+
+```powershell
+.\play.bat inline
+```
+
+```powershell
+.\play.bat putty 115200
+```
+
+`make_shortcut.bat` creates a desktop shortcut for the same command.
+
+**Before playing,** set Windows' keyboard repeat delay to its shortest and repeat rate to its fastest (Control Panel → Keyboard). A terminal only sends key presses, never releases, so the firmware infers held keys from auto-repeat.
+
+| Key | NES |
+|---|---|
+| W A S D / arrow keys | D-pad |
+| J | A |
+| K | B |
+| Enter | Start |
+| Space | Select |
+| L | run lock (toggles B held) |
+| Q / E | latch Left / Right held |
+| X | release the latch |
+
+Opposite directions release each other. Windows only auto-repeats the last key pressed, so use the latches (Q/E) and run lock (L) when you need a direction or B held while pressing another key. The hold timings are `KBD_*` constants in `nes/input.h`.
+
+### Window-title stats
+
+About once a second, the firmware sets the PuTTY window title to:
+
+```
+NES <fps> <speed%> <bytes>B/f <cycles>cyc/op <idle>%idle <pictures>p/s <render>+<present>ms
+```
+
+These are emulated frames per second, the speed as a percentage of a real NES's 60 fps, UART bytes per drawn picture, MSP430 cycles per 6502 instruction, the share of emulated cycles skipped as idle loops, pictures per second, and the time to draw and to encode one picture.
+
+## PC test harness
+
+`tools/host_test/` builds the emulator core with gcc and runs it on the PC (needs `nes/rom_data.h`):
+
+- `run.sh [frames]` compares per-frame hashes of the framebuffer, RAM and nametables between CPU core variants.
+- `ansi.sh` decodes the terminal output back into a cell grid and checks it against the framebuffer on every frame.
+- `input_test.c` checks the keyboard hold and release timing.
+
+## Layout
+
+```
+main.c                  frame loop, stats, pacing, input polling
+nes/cpu6502.c/.h        6502 core
+nes/bus.c/.h            memory map, controller
+nes/ppu.c/.h            picture-chip state and renderer
+nes/render_ansi.c       ANSI terminal output (display.h interface)
+nes/input.h             input sources and keyboard hold logic
+drivers/                MSP430 peripheral drivers and LaunchPad board support
+tools/nes2h.py          ROM → nes/rom_data.h
+tools/launch_terminal.ps1, play.bat, make_shortcut.bat   terminal launcher
+tools/host_test/        PC test harness
+lnk_msp430fr5994.cmd    linker script
+ROADMAP.md              plan, measurements, architecture
+```
