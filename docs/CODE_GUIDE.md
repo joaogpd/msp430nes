@@ -72,7 +72,7 @@ The measured state of play (speed, pictures per second, cycles per instruction) 
 Read in this order; each step builds on the previous one. Times are rough.
 
 1. **[`main.c` frame loop](../main.c#L176)** (15 min): how a frame is cut into CPU runs, when pictures are made, how pacing and stats work. Section 4.
-2. **[`nes/cpu6502.h`](../nes/cpu6502.h) and the top of [`nes/cpu6502.c`](../nes/cpu6502.c#L1)** (lines 1–310, 45 min): the dispatch mechanism, the CPU state, lazy flags, the idle skip. Section 5. Then skim the handler table at [line 617](../nes/cpu6502.c#L617) and [`cpu6502_run`](../nes/cpu6502.c#L711).
+2. **[`nes/cpu6502.h`](../nes/cpu6502.h), [`nes/cpu_config.h`](../nes/cpu_config.h) and the top of [`nes/cpu6502.c`](../nes/cpu6502.c#L1)** (lines 1–332, 45 min): the dispatch mechanism, the CPU state, lazy flags, the idle skip. Section 5. Then skim the handler table at [line 639](../nes/cpu6502.c#L639) and [`cpu6502_run`](../nes/cpu6502.c#L733).
 3. **[`nes/bus.h`](../nes/bus.h) and [`nes/bus.c`](../nes/bus.c)** (10 min): the NES memory map. Section 6.
 4. **[`nes/ppu.c` lines 1–365](../nes/ppu.c#L1)** (40 min): PPU registers, the loopy scroll registers, the sprite-0 trick, dirty tracking. Section 7. Read the NESdev "PPU scrolling" page alongside it.
 5. **[`nes/ppu_oct.inc`](../nes/ppu_oct.inc#L1)** (45 min): the renderer. Section 8.
@@ -124,17 +124,17 @@ A picture is two calls: `ppu_render_frame(s_fb)` turns PPU state into the frameb
 
 ## 5. The CPU: `nes/cpu6502.c`
 
-**Read:** [lines 1–310](../nes/cpu6502.c#L1), then [`op_jmp` to `op_brk`](../nes/cpu6502.c#L561), the [handler table](../nes/cpu6502.c#L617), [`cpu6502_run`](../nes/cpu6502.c#L711).
+**Read:** [lines 1–332](../nes/cpu6502.c#L1), then [`op_jmp` to `op_brk`](../nes/cpu6502.c#L583), the [handler table](../nes/cpu6502.c#L639), [`cpu6502_run`](../nes/cpu6502.c#L733).
 
-This is the most optimised and the most unusual file. It went from 378 MSP430 cycles per 6502 instruction (a plain `switch`) to about 51.
+This is the most optimised and the most unusual file. It went from 378 MSP430 cycles per 6502 instruction (a plain `switch`) to about 51 in C. Since then the hot path is a hand-written MSP430X assembly core, [`nes/cpu6502_asm.asm`](../nes/cpu6502_asm.asm), at about 30 (section 5.9). The switch [`CPU_ASM`](../nes/cpu_config.h) in `nes/cpu_config.h` picks the core: 1 (default) = assembly, 0 = the C threaded core described in 5.1–5.8. The C handlers stay in both builds: with `CPU_ASM 1` they run one instruction per call and serve the assembly core as a fallback and as the reference in its self-test. Sections 5.1–5.8 describe the C core; most of it (the PC as a pointer, lazy flags, idle skip, interrupts between runs) carries over to the assembly core unchanged.
 
 ### 5.1 Threaded dispatch
 
 A classic interpreter loops: fetch an opcode, `switch` on it, execute, return to the loop. Each instruction then pays for a call, a return and (with this compiler) a binary tree of comparisons, because cl430 turned the 256-case `switch` into compare-and-branch steps instead of a jump table.
 
-Here there is no loop. Each opcode has its own handler function, listed in the 256-entry table [`k_ops`](../nes/cpu6502.c#L617). Every handler ends with `return next(pc);`, and [`next()`](../nes/cpu6502.c#L71) fetches the next opcode, charges its cycles and *jumps* to its handler. Because the call is the last thing the handler does (a *tail call*), the compiler emits a plain branch (`BR`) instead of a call, so the stack never grows. Execution flows from handler to handler until the cycle budget runs out; then `next()` returns, and the whole chain unwinds back to [`cpu6502_run`](../nes/cpu6502.c#L711) in one step.
+Here there is no loop. Each opcode has its own handler function, listed in the 256-entry table [`k_ops`](../nes/cpu6502.c#L639). Every handler ends with `return next(pc);`, and [`next()`](../nes/cpu6502.c#L96) fetches the next opcode, charges its cycles and *jumps* to its handler. Because the call is the last thing the handler does (a *tail call*), the compiler emits a plain branch (`BR`) instead of a call, so the stack never grows. Execution flows from handler to handler until the cycle budget runs out; then `next()` returns, and the whole chain unwinds back to [`cpu6502_run`](../nes/cpu6502.c#L733) in one step.
 
-`next()` is written in inline assembly ([lines 76–85](../nes/cpu6502.c#L76)). Read it line by line; it is the heart of the emulator:
+`next()` is written in inline assembly ([lines 101–110](../nes/cpu6502.c#L101)). Read it line by line; it is the heart of the emulator:
 
 ```
 CMP.W  #1,R4          ; cycles left < 1?  -> end of run
@@ -148,46 +148,83 @@ MOVX.A k_ops(R15),R15 ; handler address
 BRA    R15            ; jump to it
 ```
 
-The fifteen hottest handlers use [`nexti()`](../nes/cpu6502.c#L95), the same code inlined, which saves the branch into `next()`.
+The fifteen hottest handlers use [`nexti()`](../nes/cpu6502.c#L120), the same code inlined, which saves the branch into `next()`.
 
 ### 5.2 Two reserved registers
 
-The cycles left in the current run live permanently in **R4**, and the instruction count in **R5**. They are reserved for the whole program with the compiler option `--global_register=r4/r5` (in `.cproject`), so no compiler-generated code touches them. Handlers charge extra cycles (page crossings, taken branches, OAM DMA) by decrementing R4 ([`CHARGE1`](../nes/cpu6502.c#L52)). The macros at [lines 36–55](../nes/cpu6502.c#L36) hide this and fall back to ordinary variables in the PC test build (`CPU6502_HOST_TEST`).
+The cycles left in the current run live permanently in **R4**, and the instruction count in **R5**. They are reserved for the whole program with the compiler option `--global_register=r4/r5` (in `.cproject`), so no compiler-generated code touches them. Handlers charge extra cycles (page crossings, taken branches, OAM DMA) by decrementing R4 ([`CHARGE1`](../nes/cpu6502.c#L72)). The macros at [lines 56–75](../nes/cpu6502.c#L56) hide this and fall back to ordinary variables in the PC test build (`CPU6502_HOST_TEST`).
 
 ### 5.3 The PC is a pointer
 
-The 6502's program counter is a 16-bit address. Translating it to a memory location on every fetch would be slow, so the core keeps `pc` as a **direct pointer** into the ROM image (or into RAM, for code that runs there), of type `pc_t` ([line 25](../nes/cpu6502.c#L25)). Fetching an operand is then a single `*pc++`.
+The 6502's program counter is a 16-bit address. Translating it to a memory location on every fetch would be slow, so the core keeps `pc` as a **direct pointer** into the ROM image (or into RAM, for code that runs there), of type `pc_t` ([line 25](../nes/cpu6502.c#L30)). Fetching an operand is then a single `*pc++`.
 
-When the real 16-bit address is needed (for a `JSR` return address, or an interrupt), it is recovered as `pointer − s_pcbase` ([`PC16`](../nes/cpu6502.c#L151)). [`set_pc()`](../nes/cpu6502.c#L228) goes the other way after every jump. The ROM image and the NES RAM are both 256-byte aligned (`DATA_ALIGN`), so the low byte of a pointer equals the low byte of the 6502 address. That makes the page-crossing check ([`PAGE_X`](../nes/cpu6502.c#L147)) a single XOR.
+When the real 16-bit address is needed (for a `JSR` return address, or an interrupt), it is recovered as `pointer − s_pcbase` ([`PC16`](../nes/cpu6502.c#L173)). [`set_pc()`](../nes/cpu6502.c#L250) goes the other way after every jump. The ROM image and the NES RAM are both 256-byte aligned (`DATA_ALIGN`), so the low byte of a pointer equals the low byte of the 6502 address. That makes the page-crossing check ([`PAGE_X`](../nes/cpu6502.c#L169)) a single XOR.
 
 ### 5.4 Lazy flags
 
-The 6502 sets flags N (negative) and Z (zero) after almost every instruction, but games read them rarely, mostly in conditional branches. Instead of computing them each time, the core stores the last result in [`s_nz`](../nes/cpu6502.c#L122) and derives N and Z only when something asks ([`get_p()`](../nes/cpu6502.c#L209) for `PHP`/interrupts, and directly in the branch handlers). Carry and overflow are kept in their own bytes (`s_c`, `s_v`).
+The 6502 sets flags N (negative) and Z (zero) after almost every instruction, but games read them rarely, mostly in conditional branches. Instead of computing them each time, the core stores the last result in [`s_nz`](../nes/cpu6502.c#L143) and derives N and Z only when something asks ([`get_p()`](../nes/cpu6502.c#L231) for `PHP`/interrupts, and directly in the branch handlers). Carry and overflow are kept in their own bytes (`s_c`, `s_v`).
 
 ### 5.5 Idle skip
 
 Most games spend much of each frame waiting: SMB's main loop is literally `JMP $8057` jumping to itself, and it polls `$2002` while waiting for the sprite-0 hit. Emulating those loops instruction by instruction wastes about 60% of the CPU time.
 
-- **Jump to self:** [`op_jmp`](../nes/cpu6502.c#L562) notices a `JMP` to its own address and calls [`idle_skip()`](../nes/cpu6502.c#L239), which ends the run immediately and marks the remaining cycles as spent.
-- **Polling loops:** a taken short backward branch ([`branch()`](../nes/cpu6502.c#L282)) checks, once per loop, whether the loop body only reads memory that can't change during the run (RAM, ROM, `$2002`) with [`loop_is_poll()`](../nes/cpu6502.c#L255). If so, it skips too. The result is cached in `s_poll_*` so the check runs once, not every iteration.
+- **Jump to self:** [`op_jmp`](../nes/cpu6502.c#L584) notices a `JMP` to its own address and calls [`idle_skip()`](../nes/cpu6502.c#L261), which ends the run immediately and marks the remaining cycles as spent.
+- **Polling loops:** a taken short backward branch ([`branch()`](../nes/cpu6502.c#L304)) checks, once per loop, whether the loop body only reads memory that can't change during the run (RAM, ROM, `$2002`) with [`loop_is_poll()`](../nes/cpu6502.c#L277). If so, it skips too. The result is cached in `s_poll_*` so the check runs once, not every iteration.
 
 This is safe because such a loop can only exit when something outside the CPU changes (an NMI, the sprite-0 flag), and those only happen at run boundaries in `main.c`. The share of skipped time is the `%idle` figure in the window title.
 
 ### 5.6 Memory access from handlers, and the tail-call pitfall
 
-RAM and ROM reads are inlined in the handlers (`RD`, `RDP`); only I/O addresses (`$2000`–`$7FFF`) call into the bus. There is one subtle trap, explained at [lines 166–176](../nes/cpu6502.c#L166):
+RAM and ROM reads are inlined in the handlers (`RD`, `RDP`); only I/O addresses (`$2000`–`$7FFF`) call into the bus. There is one subtle trap, explained at [lines 188–198](../nes/cpu6502.c#L188):
 
 > If a handler calls a function (the bus) while `pc` is still needed afterwards, cl430 saves `pc` in a callee-saved register. It must then restore that register after `next()` returns, so it can no longer tail-call `next()`; it emits a real call. The stack then grows by one frame per such instruction until the run ends, and eventually overflows.
 
-The `RDP`/`WRP` macros avoid this by parking `pc` in a global around the slow call, and the rarely used read-modify-write handlers are moved out into separate non-inlined `_b` functions (for example [`op_jmpi_b`](../nes/cpu6502.c#L570)). **After changing a handler, check the disassembly** (`dis430 Debug/nes.out`): there must be no `CALLA #next`.
+The `RDP`/`WRP` macros avoid this by parking `pc` in a global around the slow call, and the rarely used read-modify-write handlers are moved out into separate non-inlined `_b` functions (for example [`op_jmpi_b`](../nes/cpu6502.c#L592)). **After changing a handler, check the disassembly** (`dis430 Debug/nes.out`): there must be no `CALLA #next`.
 
 ### 5.7 Hot code in fast RAM
 
-Handlers marked `#pragma CODE_SECTION(..., ".TI.ramfunc")` are copied at boot from FRAM into LEA RAM, which has no wait states. The linker command file sets this up ([`lnk_msp430fr5994.cmd`, `.TI.ramfunc`](../lnk_msp430fr5994.cmd#L192)). LEA RAM is now almost full (a few bytes left), so moving more code there means moving something else out.
+Handlers marked `#pragma CODE_SECTION(..., ".TI.ramfunc")` are copied at boot from FRAM into LEA RAM, which has no wait states. The linker command file sets this up ([`lnk_msp430fr5994.cmd`, `.TI.ramfunc`](../lnk_msp430fr5994.cmd#L192)). LEA RAM is now almost full (a few bytes left), so moving more code there means moving something else out. The `HOT(f)` macro stands for that pragma: with `CPU_ASM 1` it is empty, so the C handlers stay in FRAM and LEA RAM holds the assembly core instead.
 
 ### 5.8 Interrupts and the run
 
-[`cpu6502_nmi()`](../nes/cpu6502.c#L700) and [`enter_irq()`](../nes/cpu6502.c#L656) push the return address and flags, set the interrupt-disable flag, and jump through the vector at `$FFFA` (NMI) or `$FFFE` (IRQ). They are called by `main.c` between runs, never in the middle of one. [`cpu6502_run()`](../nes/cpu6502.c#L711) loads the budget into R4, starts the chain with `dispatch()`, saves `pc` when it returns, and accounts for idle-skipped cycles.
+[`cpu6502_nmi()`](../nes/cpu6502.c#L722) and [`enter_irq()`](../nes/cpu6502.c#L678) push the return address and flags, set the interrupt-disable flag, and jump through the vector at `$FFFA` (NMI) or `$FFFE` (IRQ). They are called by `main.c` between runs, never in the middle of one. [`cpu6502_run()`](../nes/cpu6502.c#L733) loads the budget into R4, starts the chain with `dispatch()`, saves `pc` when it returns, and accounts for idle-skipped cycles.
+
+### 5.9 The assembly core: `nes/cpu6502_asm.asm`
+
+**Read:** the docstring of [`tools/gen_cpu_asm.py`](../tools/gen_cpu_asm.py) (register map), then in the generated file `cpu6502_asm_run`, `cpu6502_asm_setpc`, `cpu6502_asm_poll`, `cpu6502_asm_bridge` and a few handlers (`cpu_opA5`, `cpu_opBD`, `cpu_opD0`).
+
+The file is **generated**: edit [`tools/gen_cpu_asm.py`](../tools/gen_cpu_asm.py) and run `python tools/gen_cpu_asm.py`, never the `.asm`. The generator holds the opcode frequencies measured on the PC (`HIST` build of the harness), so it can put the hottest handlers in LEA RAM.
+
+**State in registers.** The C core keeps the 6502 registers in global variables, so every instruction loads and stores them. The assembly core keeps them in MSP430 registers while a run lasts:
+
+| Register | Holds |
+|---|---|
+| R4 | minus the cycles left; counts up, the run ends when it reaches 0 or more |
+| R5 | instructions executed (same as the C core) |
+| R6, R7, R8 | A, X, Y |
+| R9 | the lazy N/Z value, same meaning as `s_nz` |
+| R10 | the PC, a 20-bit pointer into the PRG image or `nes_ram` |
+| R11 | carry in bit 0, overflow in bit 8 (a copy of the MSP430 status register after `ADC`/`SBC`, whose C and V flags match the 6502's) |
+| R12 | the stack pointer S |
+| R13 | `s_pcbase` |
+| R14, R15 | scratch |
+
+`cpu6502_asm_run` loads them from the C globals (`s_a`, `s_x`, ...) on entry and stores them back on exit, so between runs the globals hold the machine as before. That is why `cpu6502_state()` (save states), `cpu6502_nmi()` and the host test need no change.
+
+**Dispatch.** Every handler ends with the same seven instructions: add its base cycles to R4, leave if R4 ≥ 0, fetch the opcode (`MOV.B @R10+,R15`), double it, count it, and jump through a table of 16-bit handler addresses (`MOV.W cpu6502_asm_tab(R15),PC`). Counting cycles upward lets a page crossing be charged without a branch: `CMP #0x100` sets the carry exactly when the index crossed a page, and `ADDC #0,R4` adds it.
+
+**Where handlers live.** The table and the 58 most frequent handlers (about 96% of executed instructions) are in LEA RAM (`.TI.ramfunc`, 3.3 KB). The other handlers are in FRAM (`.text:cpu6502_asm_cold`); the table points at a 4-byte trampoline (`BRA #handler`) in LEA RAM for each, because table entries are 16-bit.
+
+**What stays in C.** `BRK`, `PHP`, `PLP`, `RTI`, `JMP (ind)` and the unofficial opcodes go through `cpu6502_asm_bridge`: it stores the registers into the globals, charges the base cycles, calls the C handler from `k_ops`, and reloads. So does a read-modify-write instruction (`INC $2005`, `ASL abs` on ROM) whose address is not RAM: it rewinds the PC and lets the C handler run the whole instruction. Reads and writes of I/O registers call `nes_bus_read` and `cpu6502_io_write_stall` (which returns the OAM DMA stall to charge) through two small helpers that save R11–R13, the registers the C calling convention may change. R4 and R5 are safe because all C code is compiled with `--global_register=r4/r5`, and R6–R10 because C functions must preserve them.
+
+**Idle skip** works as in the C core: `JMP` to itself, and taken short backward branches, which jump to `cpu6502_asm_poll`. That checks the `s_poll_*` cache inline and calls the C function `cpu6502_poll_miss` (which runs `loop_is_poll`) only when the loop changed.
+
+**Pitfalls when editing the generator:**
+- **Jump range.** MSP430 conditional jumps reach only about ±1 KB. The generator lays the code out itself, estimates instruction sizes, turns far jumps into `BRA`, and sends each "budget spent" exit to the nearest of several exit stubs (`cpu_x...: BRA #cpu6502_asm_exit`).
+- **Silicon erratum CPU40.** A jump must not be followed directly by an instruction that writes the PC (or by data). The generator inserts a `NOP` there.
+- **`.cdecls`.** The `.asm` reads `nes/cpu_config.h` and assembles to nothing when `CPU_ASM` is 0, so the C build loses no LEA RAM. Keep that header to plain `#define`s.
+
+**Verification.** The PC harness cannot run MSP430 code, so the assembly core is checked on the board. Set `CPU_SELFTEST 1` in `nes/cpu_config.h`, build, then run `python tools/capture.py live --reset --seconds 90` and `python tools/cpu_verify.py`. The debug build first runs every opcode on 16 random machine states with both the C handler and the assembly core, and compares registers, flags, PC, cycles, idle state and all of RAM ("ST done cases 1000 bad 0000", in hex). Then it plays 1500 frames of SMB with the host test's scripted input and prints RAM and CPU+PPU state hashes, which `cpu_verify.py` compares with the PC harness frame by frame. It also prints the emulation cost in MCLK cycles per instruction for that fixed workload (C core 52, assembly core 31).
 
 ---
 
@@ -210,7 +247,7 @@ The common cases (RAM, ROM) never reach `bus.c`: [`nes_bus_read_fast`](../nes/bu
 
 **The controller** ([read at line 52](../nes/bus.c#L52), [write at line 87](../nes/bus.c#L87)) behaves like the real hardware: a write of 1 then 0 to `$4016` latches the 8 button bits, then each read returns the next bit (A, B, Select, Start, Up, Down, Left, Right). After 8 reads it returns 1s.
 
-**OAM DMA** halts the real CPU for 513 cycles. The bus records that in `s_stall`, and the CPU charges it after the write ([`io_write`](../nes/cpu6502.c#L153)).
+**OAM DMA** halts the real CPU for 513 cycles. The bus records that in `s_stall`, and the CPU charges it after the write ([`io_write`](../nes/cpu6502.c#L175)).
 
 ---
 
@@ -388,7 +425,7 @@ Sources are combined in `main.c` through a tiny interface, [`input_ops_t`](../ma
 
 ## 11. Save states: `nes/savestate.h`
 
-**Read:** the header comment, [`ss_save`](../nes/savestate.h#L112), [`ss_load`](../nes/savestate.h#L121), and the three `*_state` functions they call ([`cpu6502_state`](../nes/cpu6502.c#L682), [`nes_bus_state`](../nes/bus.c#L94), [`ppu_state`](../nes/ppu.c#L208)).
+**Read:** the header comment, [`ss_save`](../nes/savestate.h#L112), [`ss_load`](../nes/savestate.h#L121), and the three `*_state` functions they call ([`cpu6502_state`](../nes/cpu6502.c#L704), [`nes_bus_state`](../nes/bus.c#L94), [`ppu_state`](../nes/ppu.c#L208)).
 
 - **What's saved:** everything needed to resume exactly: CPU registers and PC, the 2 KB RAM, the controller state, nametables, OAM, palette and all PPU registers. The renderer's caches are not saved; a load forces a full redraw and terminal repaint.
 - **No RAM buffer:** each module copies its state through an `io` callback straight between its live variables and the FRAM slot (`ss_io_save` / `ss_io_load`).
@@ -402,7 +439,7 @@ Sources are combined in `main.c` through a tiny interface, [`input_ops_t`](../ma
 | Memory | Size | Contents |
 |---|---|---|
 | SRAM ("RAM", `0x1C00`) | 4 KB | NES RAM (2 KB), stack (512 B), the opcode cycle table, small state. About 260 bytes free. |
-| LEA RAM (`0x2C00`) | 4 KB | Hot CPU handlers and `next()` (`.TI.ramfunc`, copied from FRAM at boot). Full. |
+| LEA RAM (`0x2C00`) | 4 KB | `.TI.ramfunc`, copied from FRAM at boot: with `CPU_ASM 1` the assembly core's handler table, hot handlers and trampolines (3.3 KB, about 500 B free); with `CPU_ASM 0` the hot C handlers and `next()` (full). |
 | FRAM, lower (`0x4000`–`0xFF7F`) | 48 KB | PRG ROM, constant tables, PERSISTENT data. Nearly full. |
 | FRAM, upper (`0x10000`+) | ~200 KB | Code, CHR ROM, framebuffer, nametables, renderer and encoder state, the 8 KB TX ring, the save slot at `0x42800`. |
 
@@ -423,6 +460,8 @@ Things to know:
 | [`tools/host_test/run.sh`](../tools/host_test/run.sh) | Builds the core with gcc and runs SMB on the PC, comparing per-frame hashes of RAM, nametables and framebuffer between the old `switch` core, the new core without idle skip, and the new core. | [`harness.c`](../tools/host_test/harness.c) |
 | [`tools/host_test/ansi.sh`](../tools/host_test/ansi.sh) | Runs the renderer and encoder on the PC, decodes the terminal stream, and checks it equals the framebuffer on every frame. | [`ansi_test.c`](../tools/host_test/ansi_test.c) |
 | [`tools/host_test/input_test.c`](../tools/host_test/input_test.c) | Checks the keyboard hold timing and pad packets. | |
+| [`tools/gen_cpu_asm.py`](../tools/gen_cpu_asm.py) | Generates `nes/cpu6502_asm.asm`, the assembly CPU core (section 5.9). | Its docstring has the register map. |
+| [`tools/cpu_verify.py`](../tools/cpu_verify.py) | Compares the board's `CPU_SELFTEST` output (opcode self-test, per-frame hashes) with the PC harness. | |
 | [`tools/nes2h.py`](../tools/nes2h.py) | Converts an iNES ROM into `nes/rom_data.h`. | 23 lines; a quick intro to the iNES format. |
 | [`tools/gen_palette.py`](../tools/gen_palette.py), [`tools/gen_octants.py`](../tools/gen_octants.py) | Generate the colour table and the octant glyph table. | |
 | [`tools/launch_terminal.ps1`](../tools/launch_terminal.ps1) | `play.bat`: finds the COM port, sets up PuTTY (font, size, logging) or runs the inline terminal. | |
@@ -442,6 +481,8 @@ The workflow every change follows: **PC harness first** (exact, fast), **then th
 - **Unofficial opcodes** are NOPs of the right length.
 - **Pitfalls when editing:**
   - Keep tail calls in CPU handlers (section 5.6).
+  - Edit `tools/gen_cpu_asm.py`, not `nes/cpu6502_asm.asm`, and re-run the board self-test after any change to the assembly core or to a C handler (section 5.9).
+  - The CCS project picks up `nes/cpu6502_asm.asm` by itself; the hand-maintained `Debug/` makefiles list it explicitly (refresh the project in the CCS GUI so it regenerates them).
   - Touch the `.c` files that include a header after editing it; the CCS makefile misses header dependencies.
   - Flash with DSLite `load`, not `flash`, which leaves the MCU halted.
   - Write `README.md` and the docs as UTF-8.
