@@ -11,10 +11,9 @@ static const uint8_t k_nes_to_ansi[64] = {
 };
 
 /* Previous frame in FRAM for cell-level diffing: what the terminal shows */
-#pragma PERSISTENT(s_prev_top)
-static uint8_t s_prev_top[DISP_W * (DISP_H / 2u)] = { 0 };
-#pragma PERSISTENT(s_prev_bot)
-static uint8_t s_prev_bot[DISP_W * (DISP_H / 2u)] = { 0 };
+/* One word per cell: ANSI top colour | bottom colour << 8; 0xFFFF = unknown (never a real pair) */
+#pragma PERSISTENT(s_prev)
+static uint16_t s_prev[DISP_W * (DISP_H / 2u)] = { 0 };
 #pragma PERSISTENT(s_tx_scratch)
 static char s_tx_scratch[256] = { 0 };
 static uint32_t s_tx_bytes;
@@ -158,8 +157,7 @@ static void emit_cell_char(uint8_t t, uint8_t b)
 
 void display_init(void)
 {
-    memset(s_prev_top, 0xFF, sizeof(s_prev_top));
-    memset(s_prev_bot, 0xFF, sizeof(s_prev_bot));
+    memset(s_prev, 0xFF, sizeof(s_prev));
     const char *init = "\x1b[0m\x1b[2J\x1b[H\x1b[?25l";
     uart_write_all(UART_A0, init, (uint16_t)strlen(init));
     s_cur_fg = 0xFFu; s_cur_bg = 0xFFu;
@@ -186,7 +184,7 @@ static int8_t row_shift(uint8_t r, const frame_hint_t *h)
 void display_present(const uint8_t *fb, const frame_hint_t *hint)
 {
     uint8_t  r, c;
-    uint8_t  nt[DISP_W], nb[DISP_W];
+    uint16_t nw[DISP_W];
     bool     can_shift = (hint != 0) && s_have_hint && (hint->y == s_hint.y);
     uint8_t  resync_row = 0xFFu;
 
@@ -197,21 +195,19 @@ void display_present(const uint8_t *fb, const frame_hint_t *hint)
 
     for (r = 0u; r < (DISP_H / 2u); r++)
     {
-        uint16_t top_row  = (uint16_t)((uint16_t)(r * 2u) * DISP_W);
-        uint16_t bot_row  = (uint16_t)(top_row + DISP_W);
-        uint16_t cell_row = (uint16_t)((uint16_t)r * DISP_W);
-        uint8_t *pt = &s_prev_top[cell_row];
-        uint8_t *pb = &s_prev_bot[cell_row];
+        const uint8_t *ft = &fb[(uint16_t)((uint16_t)(r * 2u) * DISP_W)];
+        const uint8_t *fbm = ft + DISP_W;
+        uint16_t *pw = &s_prev[(uint16_t)((uint16_t)r * DISP_W)];
         uint8_t  n0 = 0u;
         int8_t   d  = can_shift ? row_shift(r, hint) : 0;
 
-        if (r == resync_row) { memset(pt, 0xFF, DISP_W); memset(pb, 0xFF, DISP_W); }
+        if (r == resync_row) { memset(pw, 0xFF, DISP_W * 2u); }
 
         for (c = 0u; c < DISP_W; c++)
         {
-            nt[c] = k_nes_to_ansi[fb[top_row + c] & 0x3Fu];
-            nb[c] = k_nes_to_ansi[fb[bot_row + c] & 0x3Fu];
-            if ((pt[c] != nt[c]) || (pb[c] != nb[c])) { n0++; }
+            uint16_t w = (uint16_t)(k_nes_to_ansi[ft[c] & 0x3Fu] | ((uint16_t)k_nes_to_ansi[fbm[c] & 0x3Fu] << 8));
+            nw[c] = w;
+            n0 += (uint8_t)(pw[c] != w);
         }
 
         if (n0 == 0u) { continue; }   /* row unchanged: nothing to shift or send */
@@ -222,13 +218,11 @@ void display_present(const uint8_t *fb, const frame_hint_t *hint)
             uint8_t n1 = n;   /* the cells shifted in are always redrawn */
             if (d > 0)
             {
-                for (c = 0u; c < (uint8_t)(DISP_W - n); c++)
-                { if ((pt[c + n] != nt[c]) || (pb[c + n] != nb[c])) { n1++; } }
+                for (c = 0u; c < (uint8_t)(DISP_W - n); c++) { n1 += (uint8_t)(pw[c + n] != nw[c]); }
             }
             else
             {
-                for (c = n; c < DISP_W; c++)
-                { if ((pt[c - n] != nt[c]) || (pb[c - n] != nb[c])) { n1++; } }
+                for (c = n; c < DISP_W; c++) { n1 += (uint8_t)(pw[c - n] != nw[c]); }
             }
             if ((uint8_t)(n1 + 2u) < n0)
             {
@@ -237,30 +231,26 @@ void display_present(const uint8_t *fb, const frame_hint_t *hint)
                 if (d > 0)
                 {
                     emit_csi_n(n, 'P');
-                    memmove(pt, pt + n, (size_t)(DISP_W - n));
-                    memmove(pb, pb + n, (size_t)(DISP_W - n));
-                    memset(pt + (DISP_W - n), 0xFF, n);
-                    memset(pb + (DISP_W - n), 0xFF, n);
+                    memmove(pw, pw + n, (size_t)(DISP_W - n) * 2u);
+                    memset(pw + (DISP_W - n), 0xFF, (size_t)n * 2u);
                 }
                 else
                 {
                     emit_csi_n(n, '@');
-                    memmove(pt + n, pt, (size_t)(DISP_W - n));
-                    memmove(pb + n, pb, (size_t)(DISP_W - n));
-                    memset(pt, 0xFF, n);
-                    memset(pb, 0xFF, n);
+                    memmove(pw + n, pw, (size_t)(DISP_W - n) * 2u);
+                    memset(pw, 0xFF, (size_t)n * 2u);
                 }
             }
         }
 
         for (c = 0u; c < DISP_W; c++)
         {
-            if ((pt[c] == nt[c]) && (pb[c] == nb[c])) { continue; }
-            pt[c] = nt[c];
-            pb[c] = nb[c];
+            uint16_t w = nw[c];
+            if (pw[c] == w) { continue; }
+            pw[c] = w;
             flush_if_needed();
             move_to(r, c, true);
-            emit_cell_char(nt[c], nb[c]);
+            emit_cell_char((uint8_t)w, (uint8_t)(w >> 8));
         }
     }
 
