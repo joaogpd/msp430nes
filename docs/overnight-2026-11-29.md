@@ -105,3 +105,18 @@ The 6502 core now runs in hand-written MSP430X assembly (`nes/cpu6502_asm.asm`, 
 - **Verified on the board:** a self-test build runs every opcode on 16 random machine states with both the C and the assembly version: 4096 cases, 0 differences. It then plays 1500 frames of SMB with scripted input. The RAM and CPU/PPU state match the PC reference on every frame. Save states (F5/F9) work.
 - **Not reached:** the 20–25 cycle target. The CPU is no longer what holds the game below 100% while scrolling. Drawing and encoding the picture (up to about 20 ms) and the UART are. `ROADMAP.md` (Phase 3, "Assembly core, stage 2") lists the next CPU steps.
 - **Also fixed:** `tools/host_test/run.sh` had stopped linking after the save-state work, and the harness printed the frame number in its `ram=` column.
+
+## Evening: speed + native resolution
+
+Two side sessions, one after the other on the board.
+
+| | Before (ff11aa3) | After |
+|---|---|---|
+| Walking right in 1-1, 128x120 (default) | 75-97% speed, 45-57 pictures/s | 94-100% speed, 28-36 pictures/s (dips to ~85% at level start) |
+| Native 256x240 (opt-in, Ctrl+N) | n/a | 74-79% speed, 22 pictures/s, 1.7 s first repaint |
+
+- **Speed (f692e9c, `main.c` only):** the cause was pacing, not the CPU. A late frame reset the deadline, so time saved by frames without a picture was burnt in the busy wait. Late frames now keep their deadline (up to 3 frames of debt), and a picture is taken only when it fits the slack or after at most 2 frames. Emulation is 5.9-7.5 ms per frame; a picture costs 10-17 ms.
+- **Native mode (c35329f, dc6102d):** 128x60 octant cells, 1 NES pixel per sub-block, 2-px scroll steps, margins 1-128. Boot default stays 128x120; Ctrl+N switches and `play.bat native` sizes the window. Bytes per picture: 538 average and 1450 scrolling (128x120: 204 and 577). Host checks: 0 mismatches over 3000 frames in both modes.
+- **Why native misses 85%:** about 95 cells per picture (Mario against sky) take the 3+ colour slow path in `cell_reduce_n`, ~2600 cycles each, about 16 of 17 ms of encode. Speeding that up is the next step.
+- **Cost:** FRAM2 has only ~2 KB spare for code; new constant strings must go to `.const_hi`.
+
