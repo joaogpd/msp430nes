@@ -134,6 +134,20 @@ Do these first, in this order:
 - [ ] Set the FTDI latency timer to 1 ms.
 - [ ] Optional at high baud: 256-colour palette, or 128 columns wide.
 
+### Phase 6.5: sound (software mixer through PWM)
+Do this after the incremental renderer, which frees the CPU time it needs, and before the LCD. None of its hardware conflicts with the screen.
+
+- [ ] **Hardware:** one timer PWM pin (Timer_B or Timer_A output) → RC low-pass (about 1 kΩ + 10–22 nF) → a PAM8302-style amp board → a small speaker. Headphones work through a series capacitor. Pick a pin that doesn't clash with the UART, the LaunchPad buttons, or the SPI port reserved for the LCD.
+- [ ] **PWM:** 8-bit at 62.5 kHz (16 MHz / 256), with about 11–16k samples per second.
+- [ ] **No interrupt per sample:** DMA, triggered by the timer, copies samples into the PWM compare register from a double buffer. The emulator refills one half per frame (about 250 samples). Buffers go in RAM if there's room, otherwise FRAM.
+- [ ] **APU registers `$4000-$4017`:** store writes in `bus.c`. Pulse 1 and 2 (duty, volume or envelope, sweep, length), triangle (linear counter, length), noise (15-bit LFSR, both modes), and the `$4015` status read and write. The sample channel (DMC) can wait; SMB likely doesn't use it.
+- [ ] **Clocking:** the frame counter's quarter-frame and half-frame clocks (envelopes, sweeps, length and linear counters) run on emulated frames, so they stay in step with the game's music logic.
+- [ ] **Synthesis in real time, not emulated time:** fill the buffer from the current register state at the output rate, so the output never runs out of samples while the game runs slower than real time. Pitch stays correct, and tempo follows the game's speed.
+- [ ] **Mixing:** the NES non-linear mixer as two small lookup tables (pulse: 31 entries; triangle, noise and DMC: 203 entries) in FRAM, scaled to 8 bits.
+- [ ] **Host check:** `tools/host_test` writes the samples to a WAV file, so you can listen before flashing.
+- [ ] **Budget:** about 5% CPU; about 5–15% of a 5-hour window on Sonnet.
+- [ ] **Fallbacks:** if PWM hiss is a problem, a 12-bit SPI DAC (an MCP4921 or similar) on its own SPI port (B0–B3) with the same software. If CPU is short, timer tones: hardware square waves per channel (period plus duty in up mode) at about 0% CPU, but with no volume envelopes and no noise.
+
 ### Phase 7: screen
 - [ ] Panel: a 320x240 ILI9341 or ST7789 on SPI. NES 256x240 fits at 1:1 with side borders.
 - [ ] SPI with DMA at about 8 MHz (≈ 1 MB/s). A full 16-bit redraw is about 123 KB, so about 8 fps. Updates therefore have to be incremental, as with PuTTY.
@@ -145,7 +159,6 @@ Do these first, in this order:
 - [ ] Cartridge types UxROM, CNROM and MMC1 (FRAM holds about 200 KB of ROM).
 - [ ] Cartridge save RAM at `$6000-$7FFF` in FRAM, which keeps saves across power cycles.
 - [ ] Unofficial opcodes (correct lengths at least).
-- [ ] Sound: PWM from a timer. Probably out of CPU budget; consider it only after Phase 3.
 
 ---
 
