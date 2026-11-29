@@ -90,6 +90,27 @@ static pc_t next(pc_t pc)
 #endif
 }
 
+/* next() inlined into the hottest handlers: saves the BR to next() (3 cycles), costs about 18 bytes each */
+#ifndef CPU6502_HOST_TEST
+static inline pc_t nexti(pc_t pc)
+{
+    __asm(" CMP.W   #1,R4\n"
+          " JGE     $1\n"
+          " RETA\n"
+          "$1:\n"
+          " MOV.B   @R12+,R15\n"
+          " MOV.B   k_cyc(R15),R14\n"
+          " SUB.W   R14,R4\n"
+          " INC.W   R5\n"
+          " RLAM.W  #2,R15\n"
+          " MOVX.A  k_ops(R15),R15\n"
+          " BRA     R15\n");
+    return pc;
+}
+#else
+#define nexti(pc) next(pc)
+#endif
+
 /* Handlers return next(pc), a tail call into the next handler */
 #define OP(name) static pc_t name(pc_t pc)
 
@@ -103,8 +124,8 @@ static uint16_t s_pcbase;       /* 6502 PC = (uint16_t)pointer - s_pcbase */
 static pc_t     s_pcp;          /* PC between runs */
 static int16_t  s_idle_left;    /* cycles left saved by an idle skip */
 static uint8_t  s_idle;
-static pc_t     s_poll_ptr;     /* last analysed backward-branch target */
-static pc_t     s_poll_end;     /* ... and the branch that jumped there */
+static uint16_t s_poll_t;       /* last analysed backward-branch target (6502 address) */
+static uint16_t s_poll_e;       /* ... and the address after the branch that jumped there */
 static uint8_t  s_poll_ok;      /* ... and whether that loop is a pure poll */
 
 uint32_t cpu6502_instrs;
@@ -260,19 +281,22 @@ static uint8_t loop_is_poll(pc_t p, pc_t end)
 
 static inline pc_t branch(pc_t pc, uint8_t cond)
 {
-    int8_t rel = (int8_t)*pc++;
+    uint8_t b = *pc++;                          /* signed offset, as a byte */
     if (cond)
     {
-        pc_t     n = pc + rel;
+        /* pc + (int8_t)b without a 20-bit sign extension: (b ^ 0x80) is 0..255 */
+        pc_t n = pc + (uint8_t)(b ^ 0x80u) - 128;
         CHARGE1();
         if (PAGE_X(pc, n)) { CHARGE1(); }
-        if (rel < 0 && rel >= -(POLL_MAX_BACK + 2))
+        if (b >= (uint8_t)(0x100u - (POLL_MAX_BACK + 2)))        /* short backward branch */
         {
-            if ((n != s_poll_ptr) || (pc != s_poll_end))
+            uint16_t t = PC16(n);
+            uint16_t e = PC16(pc);
+            if ((t != s_poll_t) || (e != s_poll_e))
             {
-                s_poll_ptr = n;
-                s_poll_end = pc;
-                s_poll_ok  = loop_is_poll(n, pc - 2);
+                s_poll_t  = t;
+                s_poll_e  = e;
+                s_poll_ok = loop_is_poll(n, pc - 2);
             }
             if (s_poll_ok) { idle_skip(); }
         }
@@ -292,7 +316,9 @@ OP(op_adc_abx) { uint16_t a = idx_rd(ABS16(pc), s_x); pc += 2; uint8_t v = RDP(a
 OP(op_adc_aby) { uint16_t a = idx_rd(ABS16(pc), s_y); pc += 2; uint8_t v = RDP(a); do_adc(v); return next(pc); }
 OP(op_adc_izx) { uint16_t a = zp16((uint8_t)(*pc++ + s_x)); uint8_t v = RDP(a); do_adc(v); return next(pc); }
 OP(op_adc_izy) { uint16_t a = idx_rd(zp16(*pc++), s_y); uint8_t v = RDP(a); do_adc(v); return next(pc); }
+#pragma CODE_SECTION(op_sbc_imm, ".TI.ramfunc")
 OP(op_sbc_imm) { uint8_t v = *pc++; do_adc((uint8_t)~v); return next(pc); }
+#pragma CODE_SECTION(op_sbc_zp, ".TI.ramfunc")
 OP(op_sbc_zp) { uint8_t v = nes_ram[*pc++]; do_adc((uint8_t)~v); return next(pc); }
 OP(op_sbc_zpx) { uint8_t v = nes_ram[(uint8_t)(*pc++ + s_x)]; do_adc((uint8_t)~v); return next(pc); }
 OP(op_sbc_abs) { uint16_t a = ABS16(pc); pc += 2; uint8_t v = RDP(a); do_adc((uint8_t)~v); return next(pc); }
@@ -301,7 +327,7 @@ OP(op_sbc_aby) { uint16_t a = idx_rd(ABS16(pc), s_y); pc += 2; uint8_t v = RDP(a
 OP(op_sbc_izx) { uint16_t a = zp16((uint8_t)(*pc++ + s_x)); uint8_t v = RDP(a); do_adc((uint8_t)~v); return next(pc); }
 OP(op_sbc_izy) { uint16_t a = idx_rd(zp16(*pc++), s_y); uint8_t v = RDP(a); do_adc((uint8_t)~v); return next(pc); }
 #pragma CODE_SECTION(op_and_imm, ".TI.ramfunc")
-OP(op_and_imm) { uint8_t v = *pc++; s_a &= v; s_nz = s_a; return next(pc); }
+OP(op_and_imm) { uint8_t v = *pc++; s_a &= v; s_nz = s_a; return nexti(pc); }
 #pragma CODE_SECTION(op_and_zp, ".TI.ramfunc")
 OP(op_and_zp) { uint8_t v = nes_ram[*pc++]; s_a &= v; s_nz = s_a; return next(pc); }
 OP(op_and_zpx) { uint8_t v = nes_ram[(uint8_t)(*pc++ + s_x)]; s_a &= v; s_nz = s_a; return next(pc); }
@@ -332,7 +358,7 @@ OP(op_eor_aby) { uint16_t a = idx_rd(ABS16(pc), s_y); pc += 2; uint8_t v = RDP(a
 OP(op_eor_izx) { uint16_t a = zp16((uint8_t)(*pc++ + s_x)); uint8_t v = RDP(a); s_a ^= v; s_nz = s_a; return next(pc); }
 OP(op_eor_izy) { uint16_t a = idx_rd(zp16(*pc++), s_y); uint8_t v = RDP(a); s_a ^= v; s_nz = s_a; return next(pc); }
 #pragma CODE_SECTION(op_cmp_imm, ".TI.ramfunc")
-OP(op_cmp_imm) { uint8_t v = *pc++; do_cmp(s_a, v); return next(pc); }
+OP(op_cmp_imm) { uint8_t v = *pc++; do_cmp(s_a, v); return nexti(pc); }
 #pragma CODE_SECTION(op_cmp_zp, ".TI.ramfunc")
 OP(op_cmp_zp) { uint8_t v = nes_ram[*pc++]; do_cmp(s_a, v); return next(pc); }
 OP(op_cmp_zpx) { uint8_t v = nes_ram[(uint8_t)(*pc++ + s_x)]; do_cmp(s_a, v); return next(pc); }
@@ -352,11 +378,11 @@ OP(op_cpy_imm) { uint8_t v = *pc++; do_cmp(s_y, v); return next(pc); }
 OP(op_cpy_zp) { uint8_t v = nes_ram[*pc++]; do_cmp(s_y, v); return next(pc); }
 OP(op_cpy_abs) { uint16_t a = ABS16(pc); pc += 2; uint8_t v = RDP(a); do_cmp(s_y, v); return next(pc); }
 #pragma CODE_SECTION(op_lda_imm, ".TI.ramfunc")
-OP(op_lda_imm) { uint8_t v = *pc++; s_a = v; s_nz = v; return next(pc); }
+OP(op_lda_imm) { uint8_t v = *pc++; s_a = v; s_nz = v; return nexti(pc); }
 #pragma CODE_SECTION(op_lda_zp, ".TI.ramfunc")
-OP(op_lda_zp) { uint8_t v = nes_ram[*pc++]; s_a = v; s_nz = v; return next(pc); }
+OP(op_lda_zp) { uint8_t v = nes_ram[*pc++]; s_a = v; s_nz = v; return nexti(pc); }
 #pragma CODE_SECTION(op_lda_zpx, ".TI.ramfunc")
-OP(op_lda_zpx) { uint8_t v = nes_ram[(uint8_t)(*pc++ + s_x)]; s_a = v; s_nz = v; return next(pc); }
+OP(op_lda_zpx) { uint8_t v = nes_ram[(uint8_t)(*pc++ + s_x)]; s_a = v; s_nz = v; return nexti(pc); }
 #pragma CODE_SECTION(op_lda_abs, ".TI.ramfunc")
 OP(op_lda_abs) { uint16_t a = ABS16(pc); pc += 2; uint8_t v = RDP(a); s_a = v; s_nz = v; return next(pc); }
 #pragma CODE_SECTION(op_lda_abx, ".TI.ramfunc")
@@ -367,7 +393,7 @@ OP(op_lda_izx) { uint16_t a = zp16((uint8_t)(*pc++ + s_x)); uint8_t v = RDP(a); 
 #pragma CODE_SECTION(op_lda_izy, ".TI.ramfunc")
 OP(op_lda_izy) { uint16_t a = idx_rd(zp16(*pc++), s_y); uint8_t v = RDP(a); s_a = v; s_nz = v; return next(pc); }
 #pragma CODE_SECTION(op_ldx_imm, ".TI.ramfunc")
-OP(op_ldx_imm) { uint8_t v = *pc++; s_x = v; s_nz = v; return next(pc); }
+OP(op_ldx_imm) { uint8_t v = *pc++; s_x = v; s_nz = v; return nexti(pc); }
 #pragma CODE_SECTION(op_ldx_zp, ".TI.ramfunc")
 OP(op_ldx_zp) { uint8_t v = nes_ram[*pc++]; s_x = v; s_nz = v; return next(pc); }
 #pragma CODE_SECTION(op_ldx_zpy, ".TI.ramfunc")
@@ -377,7 +403,7 @@ OP(op_ldx_abs) { uint16_t a = ABS16(pc); pc += 2; uint8_t v = RDP(a); s_x = v; s
 #pragma CODE_SECTION(op_ldx_aby, ".TI.ramfunc")
 OP(op_ldx_aby) { uint16_t a = idx_rd(ABS16(pc), s_y); pc += 2; uint8_t v = RDP(a); s_x = v; s_nz = v; return next(pc); }
 #pragma CODE_SECTION(op_ldy_imm, ".TI.ramfunc")
-OP(op_ldy_imm) { uint8_t v = *pc++; s_y = v; s_nz = v; return next(pc); }
+OP(op_ldy_imm) { uint8_t v = *pc++; s_y = v; s_nz = v; return nexti(pc); }
 #pragma CODE_SECTION(op_ldy_zp, ".TI.ramfunc")
 OP(op_ldy_zp) { uint8_t v = nes_ram[*pc++]; s_y = v; s_nz = v; return next(pc); }
 #pragma CODE_SECTION(op_ldy_zpx, ".TI.ramfunc")
@@ -389,9 +415,9 @@ OP(op_ldy_abx) { uint16_t a = idx_rd(ABS16(pc), s_x); pc += 2; uint8_t v = RDP(a
 OP(op_bit_zp) { uint8_t v = nes_ram[*pc++]; s_nz = (uint16_t)((uint8_t)(s_a & v) | HI8(v & 0x80u)); s_v = (uint8_t)(v & 0x40u); return next(pc); }
 OP(op_bit_abs) { uint16_t a = ABS16(pc); pc += 2; uint8_t v = RDP(a); s_nz = (uint16_t)((uint8_t)(s_a & v) | HI8(v & 0x80u)); s_v = (uint8_t)(v & 0x40u); return next(pc); }
 #pragma CODE_SECTION(op_sta_zp, ".TI.ramfunc")
-OP(op_sta_zp) { nes_ram[*pc++] = s_a; return next(pc); }
+OP(op_sta_zp) { nes_ram[*pc++] = s_a; return nexti(pc); }
 #pragma CODE_SECTION(op_sta_zpx, ".TI.ramfunc")
-OP(op_sta_zpx) { nes_ram[(uint8_t)(*pc++ + s_x)] = s_a; return next(pc); }
+OP(op_sta_zpx) { nes_ram[(uint8_t)(*pc++ + s_x)] = s_a; return nexti(pc); }
 #pragma CODE_SECTION(op_sta_abs, ".TI.ramfunc")
 OP(op_sta_abs) { uint16_t a = ABS16(pc); pc += 2; WRP(a, s_a); return next(pc); }
 #pragma CODE_SECTION(op_sta_abx, ".TI.ramfunc")
@@ -424,7 +450,7 @@ OP(op_asl_abs) { return next(op_asl_abs_b(pc)); }
 static pc_t op_asl_abx_b(pc_t pc) { uint16_t a = (uint16_t)(ABS16(pc) + s_x); pc += 2; uint8_t v = RD(a); s_c = (v & 0x80u) ? 1u : 0u; v = (uint8_t)(v << 1); WR(a, v); s_nz = v; return pc; }
 OP(op_asl_abx) { return next(op_asl_abx_b(pc)); }
 #pragma CODE_SECTION(op_lsr_acc, ".TI.ramfunc")
-OP(op_lsr_acc) { uint8_t v = s_a; s_c = (uint8_t)(v & 1u); v = (uint8_t)(v >> 1); s_a = v; s_nz = v; return next(pc); }
+OP(op_lsr_acc) { uint8_t v = s_a; s_c = (uint8_t)(v & 1u); v = (uint8_t)(v >> 1); s_a = v; s_nz = v; return nexti(pc); }
 #pragma CODE_SECTION(op_lsr_zp, ".TI.ramfunc")
 OP(op_lsr_zp) { uint8_t *m = &nes_ram[*pc++]; uint8_t v = *m; s_c = (uint8_t)(v & 1u); v = (uint8_t)(v >> 1); *m = v; s_nz = v; return next(pc); }
 OP(op_lsr_zpx) { uint8_t *m = &nes_ram[(uint8_t)(*pc++ + s_x)]; uint8_t v = *m; s_c = (uint8_t)(v & 1u); v = (uint8_t)(v >> 1); *m = v; s_nz = v; return next(pc); }
@@ -491,15 +517,15 @@ OP(op_php) { push8((uint8_t)(get_p() | CPU_FLAG_B)); return next(pc); }
 OP(op_pla) { s_a = pull8(); s_nz = s_a; return next(pc); }
 OP(op_plp) { set_p(pull8()); return next(pc); }
 #pragma CODE_SECTION(op_inx, ".TI.ramfunc")
-OP(op_inx) { s_x++; s_nz = s_x; return next(pc); }
+OP(op_inx) { s_x++; s_nz = s_x; return nexti(pc); }
 #pragma CODE_SECTION(op_iny, ".TI.ramfunc")
-OP(op_iny) { s_y++; s_nz = s_y; return next(pc); }
+OP(op_iny) { s_y++; s_nz = s_y; return nexti(pc); }
 #pragma CODE_SECTION(op_dex, ".TI.ramfunc")
-OP(op_dex) { s_x--; s_nz = s_x; return next(pc); }
+OP(op_dex) { s_x--; s_nz = s_x; return nexti(pc); }
 #pragma CODE_SECTION(op_dey, ".TI.ramfunc")
-OP(op_dey) { s_y--; s_nz = s_y; return next(pc); }
+OP(op_dey) { s_y--; s_nz = s_y; return nexti(pc); }
 #pragma CODE_SECTION(op_clc, ".TI.ramfunc")
-OP(op_clc) { s_c = 0u; return next(pc); }
+OP(op_clc) { s_c = 0u; return nexti(pc); }
 #pragma CODE_SECTION(op_sec, ".TI.ramfunc")
 OP(op_sec) { s_c = 1u; return next(pc); }
 #pragma CODE_SECTION(op_cli, ".TI.ramfunc")
@@ -644,8 +670,8 @@ void cpu6502_reset(void)
     s_y  = 0u;
     s_sp = 0xFDu;
     set_p(CPU_FLAG_I | CPU_FLAG_U);
-    s_poll_ptr = 0;
-    s_poll_end = 0;
+    s_poll_t   = 0u;
+    s_poll_e   = 0u;
     s_poll_ok  = 0u;
     s_idle     = 0u;
     cpu6502_instrs      = 0u;

@@ -14,6 +14,15 @@
 #include "nes/input.h"
 #include "nes/rom_data.h"
 
+/* Runs before the boot copy of the .TI.ramfunc code into LEA RAM. The watchdog
+ * (about 32 ms at the reset clock) is not held yet at that point, and the copy
+ * of more than about 3.5 KB takes longer: the board would reset in a loop. */
+int _system_pre_init(void)
+{
+    WDTCTL = WDTPW | WDTHOLD;
+    return 1;
+}
+
 #define FRAME_CYCLES    29780u
 #define VBLANK_CYCLES   2273u
 #define SPRITE0_CYCLES  3500u           /* CPU cycles from frame top to the HUD sprite 0 hit */
