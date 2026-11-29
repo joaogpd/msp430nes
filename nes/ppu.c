@@ -15,6 +15,15 @@ static uint8_t s_oam[256] = { 0 };
 static uint8_t        s_quad[512] = { 0 };
 /* Same, for the status bar (rows above the sprite 0 split): a quadrant lights up from HUD_THRESH
  * foreground pixels instead of a majority, so thin glyph strokes survive. */
+/* Sprites: transparent (0) pixels never win a quadrant, so a quadrant is lit from SPR_THR non-zero pixels of 16 */
+#ifndef SPR_THR
+#define SPR_THR 5u
+#endif
+#ifndef BG_THR
+#define BG_THR 0u    /* 0 = plain majority; else lit from BG_THR non-zero pixels of 16 */
+#endif
+#pragma PERSISTENT(s_quad_s)
+static uint8_t        s_quad_s[512] = { 0 };
 #pragma PERSISTENT(s_quad_h)
 static uint8_t        s_quad_h[512] = { 0 };
 #if HUD_BRAILLE
@@ -366,13 +375,15 @@ static void build_quads(void)
     for (t = 0u; t < 512u; t++)
     {
         uint16_t off = (uint16_t)(t << 4);
-        uint8_t  v = 0u, h = 0u, q;
+        uint8_t  v = 0u, h = 0u, sv = 0u, q;
         for (q = 0u; q < 4u; q++)
         {
-            v |= (uint8_t)(sample_tile_quad(off, (uint8_t)(q & 1u), (uint8_t)(q >> 1), 0u) << (q << 1));
+            v |= (uint8_t)(sample_tile_quad(off, (uint8_t)(q & 1u), (uint8_t)(q >> 1), BG_THR) << (q << 1));
+            sv |= (uint8_t)(sample_tile_quad(off, (uint8_t)(q & 1u), (uint8_t)(q >> 1), SPR_THR) << (q << 1));
             h |= (uint8_t)(sample_tile_quad(off, (uint8_t)(q & 1u), (uint8_t)(q >> 1), HUD_THRESH) << (q << 1));
         }
         s_quad[t] = v;
+        s_quad_s[t] = sv;
         s_quad_h[t] = h;
 #if HUD_BRAILLE
         {
@@ -557,7 +568,7 @@ static void render_sprites(uint8_t *fb)
             uint8_t y = (uint8_t)(py + qy);
             if (y >= DISP_H) { continue; }
             uint8_t  sq = (attr & 0x80u) ? (uint8_t)(h - 1u - qy) : qy;    /* V flip (whole sprite) */
-            uint8_t  qb = (uint8_t)(s_quad[bank + (uint8_t)(tnum + (sq >> 1))] >> ((sq & 1u) << 2));
+            uint8_t  qb = (uint8_t)(s_quad_s[bank + (uint8_t)(tnum + (sq >> 1))] >> ((sq & 1u) << 2));
             uint8_t *row = &fb[(uint16_t)y * DISP_W];
             for (qx = 0u; qx < 2u; qx++)
             {
