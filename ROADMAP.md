@@ -109,6 +109,7 @@ Do these first, in this order:
 - [ ] Revised SMB targets after the measurement: C fixes ≈ 120–160 cycles per instruction (about 2.5× faster); plus idle skip ≈ 25–40% speed; assembly core running from RAM ≈ 50–80%. Treat these as estimates until measured.
 
 ### Phase 4: display abstraction and an efficient PuTTY backend
+- [x] Renderer speed-up (first step of Phase 4): CHR is ROM, so the 4x4 majority colour of every quadrant of all 512 tiles is precomputed at boot into `s_quad[512]` (FRAM, 2 bits per quadrant, one byte per tile). Background: one nametable/attribute/palette fetch per tile (2 cells), then a shift and a 4-entry lookup per cell. Sprites: same table, flips just pick the quadrant. Host framebuffer hashes over 1500 frames are identical to before. Hardware numbers pending (expected render well under 20 ms).
 - [ ] Split `render_ansi.c` into a renderer and a `display_ops_t` PuTTY backend.
 - [ ] Incremental rendering: tiles dirtied by nametable or attribute writes, plus sprite rectangles (old and new), plus the new column after a scroll.
 - [ ] Encoding:

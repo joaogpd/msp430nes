@@ -8,6 +8,8 @@ static uint8_t s_nt[2048] = { 0 };
 #pragma PERSISTENT(s_oam)
 static uint8_t s_oam[256] = { 0 };
 
+#pragma PERSISTENT(s_quad)
+static uint8_t        s_quad[512] = { 0 };
 static uint8_t        s_pal[32];
 static const uint8_t *s_chr;
 static bool           s_vert_mirror;
@@ -69,9 +71,12 @@ static void ppu_vram_write(uint16_t addr, uint8_t v)
     s_pal[p] = (uint8_t)(v & 0x3Fu);
 }
 
+static void build_quads(void);
+
 void ppu_reset(const uint8_t *chr_rom, bool vertical_mirror)
 {
     s_chr         = chr_rom;
+    if (s_chr) { build_quads(); }
     s_vert_mirror = vertical_mirror;
     s_ctrl        = 0u;
     s_mask        = 0u;
@@ -236,6 +241,7 @@ static const uint8_t k_pc4[16] = { 0u, 1u, 1u, 2u, 1u, 2u, 2u, 3u, 1u, 2u, 2u, 3
 /*
  * Majority colour (0..3) of the 4x4 quadrant (qx, qy) of an 8x8 tile.
  * Ties go to a non-zero colour, so thin strokes survive against colour 0.
+ * Only used at boot to fill s_quad.
  */
 static uint8_t sample_tile_quad(uint16_t chr_off, uint8_t qx, uint8_t qy)
 {
@@ -259,6 +265,22 @@ static uint8_t sample_tile_quad(uint16_t chr_off, uint8_t qx, uint8_t qy)
     return (bn >= n0) ? best : 0u;
 }
 
+/* Quadrant colours of all 512 CHR tiles, 2 bits each: quadrant (qy*2+qx) at bits 2*(qy*2+qx) */
+static void build_quads(void)
+{
+    uint16_t t;
+    for (t = 0u; t < 512u; t++)
+    {
+        uint16_t off = (uint16_t)(t << 4);
+        uint8_t  v = 0u, q;
+        for (q = 0u; q < 4u; q++)
+        {
+            v |= (uint8_t)(sample_tile_quad(off, (uint8_t)(q & 1u), (uint8_t)(q >> 1)) << (q << 1));
+        }
+        s_quad[t] = v;
+    }
+}
+
 /*
  * fb cells hold NES palette indices; bit 7 marks an opaque background pixel
  * (used for sprite priority, masked off by the display).
@@ -267,7 +289,7 @@ static uint8_t sample_tile_quad(uint16_t chr_off, uint8_t qx, uint8_t qy)
 
 static void render_bg(uint8_t *fb)
 {
-    uint16_t bg_pat = (s_ctrl & 0x10u) ? 0x1000u : 0x0000u;
+    uint16_t bg_tile = (s_ctrl & 0x10u) ? 256u : 0u;
     uint8_t  bg_col = (uint8_t)(s_pal[0] & 0x3Fu);
     uint16_t nt_base[4];
     uint8_t  n, r, c;
@@ -285,18 +307,30 @@ static void render_bg(uint8_t *fb)
         uint16_t t_off  = (uint16_t)((uint16_t)ty << 5);
         uint16_t a_off  = (uint16_t)(0x03C0u + ((uint16_t)(ty >> 2) << 3));
         uint8_t  ash_y  = (uint8_t)((ty & 2u) << 1);
+        uint8_t  qsh    = (uint8_t)(qy << 2);
         uint8_t *out    = &fb[(uint16_t)r * DISP_W];
+        uint8_t  xcell  = xbase;
+        uint8_t  cl[4];
+        uint8_t  qb = 0u;
+        cl[0] = bg_col;
 
         for (c = 0u; c < DISP_W; c++)
         {
-            uint8_t  xcell = (uint8_t)((xbase + c) & 0x7Fu);
-            uint16_t base  = nt_base[nt_y | (uint8_t)(xcell >> 6)];
-            uint8_t  tx    = (uint8_t)((xcell & 0x3Fu) >> 1);
-            uint8_t  tile  = s_nt[base + t_off + tx];
-            uint8_t  attr  = s_nt[base + a_off + (tx >> 2)];
-            uint8_t  pal   = (uint8_t)(((attr >> (ash_y | (tx & 2u))) & 0x03u) << 2);
-            uint8_t  px    = sample_tile_quad((uint16_t)(bg_pat + ((uint16_t)tile << 4)), (uint8_t)(xcell & 1u), qy);
-            out[c] = (px != 0u) ? (uint8_t)((s_pal[pal + px] & 0x3Fu) | FB_BG_OPAQUE) : bg_col;
+            xcell &= 0x7Fu;
+            if (((xcell & 1u) == 0u) || (c == 0u))
+            {
+                uint16_t base = nt_base[nt_y | (uint8_t)(xcell >> 6)];
+                uint8_t  tx   = (uint8_t)((xcell & 0x3Fu) >> 1);
+                uint8_t  tile = s_nt[base + t_off + tx];
+                uint8_t  attr = s_nt[base + a_off + (tx >> 2)];
+                uint8_t  pal  = (uint8_t)(((attr >> (ash_y | (tx & 2u))) & 0x03u) << 2);
+                cl[1] = (uint8_t)((s_pal[pal + 1u] & 0x3Fu) | FB_BG_OPAQUE);
+                cl[2] = (uint8_t)((s_pal[pal + 2u] & 0x3Fu) | FB_BG_OPAQUE);
+                cl[3] = (uint8_t)((s_pal[pal + 3u] & 0x3Fu) | FB_BG_OPAQUE);
+                qb = (uint8_t)(s_quad[bg_tile + tile] >> qsh);
+            }
+            out[c] = cl[((xcell & 1u) ? (qb >> 2) : qb) & 3u];
+            xcell++;
         }
 
         ycell = (ycell >= 119u) ? 0u : (uint8_t)(ycell + 1u);
@@ -307,7 +341,7 @@ static void render_sprites(uint8_t *fb)
 {
     bool     tall   = (s_ctrl & 0x20u) != 0u;
     uint8_t  h      = tall ? 4u : 2u;              /* sprite height in cells */
-    uint16_t sp_pat = (s_ctrl & 0x08u) ? 0x1000u : 0x0000u;
+    uint16_t sp_tile = (s_ctrl & 0x08u) ? 256u : 0u;
     int8_t   i;
 
     /* Lowest OAM index has priority: draw 63..0 so it lands last */
@@ -319,35 +353,39 @@ static void render_sprites(uint8_t *fb)
         uint8_t sx   = s_oam[(uint8_t)((i << 2) + 3)];
         if (sy >= 239u) { continue; }
 
-        uint16_t bank = sp_pat;
+        uint16_t bank = sp_tile;
         uint8_t  tnum = tile;
         if (tall)
         {
-            bank = (tile & 1u) ? 0x1000u : 0x0000u;
+            bank = (tile & 1u) ? 256u : 0u;
             tnum = (uint8_t)(tile & 0xFEu);
         }
         uint8_t px      = (uint8_t)(sx >> 2);
         uint8_t py      = (uint8_t)((uint16_t)(sy + 1u) >> 2);
         uint8_t pal_idx = (uint8_t)(16u + ((attr & 0x03u) << 2));
         bool    behind  = (attr & 0x20u) != 0u;
+        bool    hflip   = (attr & 0x40u) != 0u;
+        uint8_t col[4];
+        col[1] = (uint8_t)(s_pal[pal_idx + 1u] & 0x3Fu);
+        col[2] = (uint8_t)(s_pal[pal_idx + 2u] & 0x3Fu);
+        col[3] = (uint8_t)(s_pal[pal_idx + 3u] & 0x3Fu);
 
         uint8_t qy, qx;
         for (qy = 0u; qy < h; qy++)
         {
             uint8_t y = (uint8_t)(py + qy);
             if (y >= DISP_H) { continue; }
-            uint8_t  sq   = (attr & 0x80u) ? (uint8_t)(h - 1u - qy) : qy;    /* V flip (whole sprite) */
-            uint16_t coff = (uint16_t)(bank + ((uint16_t)(uint8_t)(tnum + (sq >> 1)) << 4));
-            uint8_t *row  = &fb[(uint16_t)y * DISP_W];
+            uint8_t  sq = (attr & 0x80u) ? (uint8_t)(h - 1u - qy) : qy;    /* V flip (whole sprite) */
+            uint8_t  qb = (uint8_t)(s_quad[bank + (uint8_t)(tnum + (sq >> 1))] >> ((sq & 1u) << 2));
+            uint8_t *row = &fb[(uint16_t)y * DISP_W];
             for (qx = 0u; qx < 2u; qx++)
             {
                 uint8_t x = (uint8_t)(px + qx);
                 if (x >= DISP_W) { continue; }
-                uint8_t fx = (attr & 0x40u) ? (uint8_t)(1u - qx) : qx;      /* H flip */
-                uint8_t c  = sample_tile_quad(coff, fx, (uint8_t)(sq & 1u));
+                uint8_t c = (uint8_t)(((hflip != (qx != 0u)) ? (qb >> 2) : qb) & 3u);
                 if (c == 0u) { continue; }
                 if (behind && ((row[x] & FB_BG_OPAQUE) != 0u)) { continue; }
-                row[x] = (uint8_t)((s_pal[pal_idx + c] & 0x3Fu) | (row[x] & FB_BG_OPAQUE));
+                row[x] = (uint8_t)(col[c] | (row[x] & FB_BG_OPAQUE));
             }
         }
     }
