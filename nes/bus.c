@@ -3,6 +3,7 @@
 #include <string.h>
 
 /* 2 KB NES internal RAM in zero-wait-state MSP430 SRAM */
+#pragma DATA_ALIGN(nes_ram, 256)
 uint8_t               nes_ram[2048];
 const uint8_t        *nes_prg;
 uint16_t              nes_prg_mask;

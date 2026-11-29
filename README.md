@@ -17,7 +17,7 @@ Work in progress. Mapper 0 (NROM) games only; tested with one game so far.
 | Output | only changed cells are sent; rows are shifted with Delete/Insert Character when the playfield scrolls |
 | Input | keyboard over UART with hold timing and toggle keys; LaunchPad buttons S1 = Start, S2 = A |
 | Sound | not yet (planned, see [ROADMAP.md](ROADMAP.md)) |
-| Speed | about 64–81% of real speed in gameplay at 12–15 pictures per second (render 6–8 ms + encode 8–15 ms per picture) |
+| Speed | about 67–80% of real speed in gameplay at 12–15 pictures per second (render 6–8 ms + encode 8–15 ms per picture) |
 
 Measured numbers, the architecture and the plan are in [ROADMAP.md](ROADMAP.md).
 

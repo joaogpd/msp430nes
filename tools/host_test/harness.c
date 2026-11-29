@@ -10,7 +10,12 @@
 #include "oldcpu.c"
 #else
 #define CPU6502_HOST_TEST 1
+#ifdef HIST
+static unsigned long g_hist[256];
+#define CPU6502_TRACE() (g_hist[*pc]++)
+#else
 #define CPU6502_TRACE()
+#endif
 #ifdef NEW_NOIDLE
 #define CPU6502_IDLE_ENABLED 0
 #else
@@ -94,5 +99,8 @@ int main(int argc, char **argv)
     fprintf(stderr, "idle cycles %llu of %llu\n", (unsigned long long)cpu6502_idle_cycles, (unsigned long long)frames * FRAME_CYCLES);
 #endif
     fprintf(stderr, "instrs %llu\n", (unsigned long long)instrs);
+#ifdef HIST
+    { unsigned long t=0; int i; for(i=0;i<256;i++) t+=g_hist[i]; for(i=0;i<256;i++) if(g_hist[i]*200>t) fprintf(stderr,"%02X %5.1f\n",i,100.0*g_hist[i]/t); }
+#endif
     return 0;
 }
