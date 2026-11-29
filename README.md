@@ -123,10 +123,10 @@ python tools/capture.py log
 **Unattended, with PuTTY closed:** open the port directly, ask the board for a full repaint (Ctrl+L), play a key script and capture:
 
 ```powershell
-python tools/capture.py live --seconds 12 --keys "wait:3,tap:enter,wait:3,hold:d:5"
+python tools/capture.py live --reset --seconds 12 --keys "wait:3,tap:enter,wait:3,hold:d:5"
 ```
 
-Script steps are `wait:S`, `tap:K` and `hold:K:S` (sends K every 30 ms). Keys are single characters or `enter`, `space`, `up`, `down`, `left`, `right` and `ctrl-l`.
+`--reset` reloads `Debug/nes.out` with DSLite first, so the script starts from power-on. Without it, a scripted Enter on a game that's already running pauses it. Script steps are `wait:S`, `tap:K` and `hold:K:S` (sends K every 30 ms). Keys are single characters or `enter`, `space`, `up`, `down`, `left`, `right` and `ctrl-l`.
 
 ## PC test harness
 

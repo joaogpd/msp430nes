@@ -4,7 +4,7 @@
   python tools/capture.py log  [--file capture/terminal.log]
       Decode what PuTTY (or play.bat's inline terminal) logged. Works while someone is playing.
 
-  python tools/capture.py live [--seconds 6] [--keys "wait:2,tap:enter,wait:3,hold:d:4"] [--port COM4]
+  python tools/capture.py live [--reset] [--seconds 6] [--keys "wait:2,tap:enter,wait:3,hold:d:4"] [--port COM4]
       Open the LaunchPad's UART directly (PuTTY must be closed), send Ctrl+L so the board repaints
       the whole screen, optionally play a key script, and capture.
 
@@ -237,6 +237,14 @@ def live(args):
     port = args.port or find_port()
     if not port:
         sys.exit("LaunchPad UART not found (is it plugged in?)")
+    if args.reset:
+        # Reload the firmware so the game starts from power-on (otherwise a scripted Enter may pause a running game)
+        import subprocess
+        dslite = r"C:\ti\ccs1250\ccs\ccs_base\DebugServer\bin\DSLite.exe"
+        r = subprocess.run([dslite, "load", "-c", os.path.join(ROOT, "targetConfigs", "MSP430FR5994.ccxml"),
+                            "-f", os.path.join(ROOT, "Debug", "nes.out")], capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit("DSLite load failed:\n" + r.stdout[-2000:] + r.stderr[-2000:])
     try:
         ser = serial.Serial(port, args.baud, timeout=0.05)
     except serial.SerialException as e:
@@ -276,6 +284,7 @@ def main():
     lv.add_argument("--keys", default="")
     lv.add_argument("--port")
     lv.add_argument("--baud", type=int, default=115200)
+    lv.add_argument("--reset", action="store_true", help="reload Debug/nes.out with DSLite first (starts from power-on)")
     lg = sub.add_parser("log")
     lg.add_argument("--file")
     args = ap.parse_args()
