@@ -48,7 +48,11 @@ static uint16_t s_count;
 #define COUNT_GET()     (s_count)
 #define COUNT_CLR()     (s_count = 0u)
 #endif
-#define CHARGE(n)       LEFT_SET(LEFT() - (n))
+#ifndef CPU6502_HOST_TEST
+#define CHARGE1()       __asm(" DEC.W   R4")
+#else
+#define CHARGE1()       (s_left--)
+#endif
 
 static const op_fn k_ops[256];
 static uint8_t k_cyc[256];
@@ -66,8 +70,24 @@ static inline pc_t dispatch(pc_t pc)
 #pragma CODE_SECTION(next, ".TI.ramfunc")
 static pc_t next(pc_t pc)
 {
+#ifndef CPU6502_HOST_TEST
+    /* Hand-written so that R4/R5 are used in place (cl430 copies them through R15/R14).
+     * In: R12 = pc. Out (end of run): R12 = pc, via the RETA the compiler appends. */
+    __asm(" CMP.W   #1,R4\n"
+          " JL      cpu6502_next_end\n"
+          " MOV.B   @R12+,R15\n"
+          " MOV.B   k_cyc(R15),R14\n"
+          " SUB.W   R14,R4\n"
+          " INC.W   R5\n"
+          " RLAM.W  #2,R15\n"
+          " MOVX.A  k_ops(R15),R15\n"
+          " BRA     R15\n"
+          "cpu6502_next_end:");
+    return pc;
+#else
     if (LEFT() <= 0) { return pc; }
     return dispatch(pc);
+#endif
 }
 
 /* Handlers return next(pc), a tail call into the next handler */
@@ -137,7 +157,7 @@ static uint8_t       s_rdv;
 /* Indexed address for reads: one extra cycle on page crossing */
 static inline uint16_t idx_rd(uint16_t base, uint8_t i)
 {
-    if ((uint16_t)((uint8_t)base + i) > 0xFFu) { CHARGE(1); }
+    if ((uint16_t)((uint8_t)base + i) > 0xFFu) { CHARGE1(); }
     return (uint16_t)(base + i);
 }
 
@@ -244,8 +264,8 @@ static inline pc_t branch(pc_t pc, uint8_t cond)
     if (cond)
     {
         pc_t     n = pc + rel;
-        CHARGE(1);
-        if (PAGE_X(pc, n)) { CHARGE(1); }
+        CHARGE1();
+        if (PAGE_X(pc, n)) { CHARGE1(); }
         if (rel < 0 && rel >= -(POLL_MAX_BACK + 2))
         {
             if ((n != s_poll_ptr) || (pc != s_poll_end))
