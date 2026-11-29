@@ -112,11 +112,8 @@ Do these first, in this order:
 - [x] Renderer speed-up (first step of Phase 4): CHR is ROM, so the 4x4 majority colour of every quadrant of all 512 tiles is precomputed at boot into `s_quad[512]` (FRAM, 2 bits per quadrant, one byte per tile). Background: one nametable/attribute/palette fetch per tile (2 cells), then a shift and a 4-entry lookup per cell. Sprites: same table, flips just pick the quadrant. Host framebuffer hashes over 1500 frames are identical to before. Measured on hardware (2026-11-29, SMB gameplay): 41.7 fps, 69% speed, 65 cyc/op, 61% idle (was 11.6 fps, 19%). 1289 B/f in that shot is far above what 115200 baud sustains, so UART output is now the limit: do the incremental encoding below next.
 - [ ] Split `render_ansi.c` into a renderer and a `display_ops_t` PuTTY backend.
 - [ ] Incremental rendering: tiles dirtied by nametable or attribute writes, plus sprite rectangles (old and new), plus the new column after a scroll.
-- [ ] Encoding:
-  - Row shift with `ESC[P` on scroll.
-  - A cell whose top and bottom are the same colour becomes a space with a background colour (1 byte instead of 3).
-  - Send only the colour code (foreground or background) that changed.
-  - Use relative cursor moves.
+- [x] Encoding (`nes/render_ansi.c`): a cell with equal top and bottom is a space on a background colour (1 byte); only the changed SGR half is sent; `▄` reuses swapped colours with no SGR; cursor moves pick the cheapest of CUP / CUF / CR / LF / pending-wrap; row shift with `ESC[nP` / `ESC[n@` when a row moves by whole cells (`frame_hint_t` from `ppu_frame_hint()`; rows with a split-straddling scroll, vertical scroll changes or shifts above 16 cells are not shifted; a shift is used only if it saves cells); shifted-in columns are redrawn; one row is re-sent every 16th frame as a resync safety net. The terminal is exactly 64 columns, so DCH/ICH blanks at the edges are always redrawn.
+- Host check (`tools/host_test/ansi.sh`, 3000 frames of title and gameplay, presenting every 1st/2nd/3rd frame): the decoded VT grid equals the framebuffer on every frame. Bytes per frame, old to new: avg 222 to 56 (step 1), 418 to 89 (step 2); while scrolling avg 2463 to 327, p95 4622 to 475.
 - [ ] Target: about 150–400 bytes per gameplay frame, so roughly 15–25 fps at 115200 (limited by game speed) and about 0.5–1 s for a full redraw.
 
 ### Phase 5: input (no NES controller available)

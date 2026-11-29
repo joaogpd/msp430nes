@@ -407,3 +407,11 @@ void ppu_render_frame(uint8_t *fb)
         render_sprites(fb);
     }
 }
+
+void ppu_frame_hint(frame_hint_t *h)
+{
+    h->x_top     = s_top_xcell;
+    h->x_split   = s_split_xcell;
+    h->split_row = s_split_row;
+    h->y         = s_top_ycell;
+}

@@ -169,7 +169,9 @@ int main(void)
             gap = 0u;
             board_led1_toggle();
             ppu_render_frame(s_fb);
-            display_present(s_fb);
+            frame_hint_t hint;
+            ppu_frame_hint(&hint);
+            display_present(s_fb, &hint);
             st_rend++;
         }
 

@@ -10,7 +10,7 @@ static const uint8_t k_nes_to_ansi[64] = {
    15,14,12,13,13, 9, 9,11,11,10,10,10,14, 7, 0, 0
 };
 
-/* Previous frame in FRAM for cell-level diffing */
+/* Previous frame in FRAM for cell-level diffing: what the terminal shows */
 #pragma PERSISTENT(s_prev_top)
 static uint8_t s_prev_top[DISP_W * (DISP_H / 2u)] = { 0 };
 #pragma PERSISTENT(s_prev_bot)
@@ -18,6 +18,18 @@ static uint8_t s_prev_bot[DISP_W * (DISP_H / 2u)] = { 0 };
 #pragma PERSISTENT(s_tx_scratch)
 static char s_tx_scratch[256] = { 0 };
 static uint32_t s_tx_bytes;
+
+/* What the terminal currently has set (kept across frames) */
+static uint8_t      s_cur_fg = 0xFFu;   /* SGR colours; 0xFF = unknown */
+static uint8_t      s_cur_bg = 0xFFu;
+static uint8_t      s_cr;               /* cursor row */
+static uint8_t      s_cc;               /* cursor column; DISP_W = wrap pending after the last column */
+static frame_hint_t s_hint;
+static bool         s_have_hint;
+static uint8_t      s_frame_n;
+static uint16_t     s_pos;
+
+#define MAX_SHIFT 16
 
 static void send(uint16_t n)
 {
@@ -35,101 +47,221 @@ uint32_t display_tx_bytes(void)
     return s_tx_bytes;
 }
 
-static uint16_t puts_buf(uint16_t pos, const char *s)
+static void emit(char ch) { s_tx_scratch[s_pos++] = ch; }
+
+static uint8_t digits(uint8_t v) { return (v >= 100u) ? 3u : ((v >= 10u) ? 2u : 1u); }
+
+static void emit_num(uint8_t v)
 {
-    while (*s && pos < sizeof(s_tx_scratch)) { s_tx_scratch[pos++] = *s++; }
-    return pos;
+    if (v >= 100u) { emit((char)('0' + (v / 100u))); v %= 100u; emit((char)('0' + (v / 10u))); }
+    else if (v >= 10u) { emit((char)('0' + (v / 10u))); }
+    emit((char)('0' + (v % 10u)));
 }
 
-static uint16_t put_u8(uint16_t pos, uint8_t v)
+/* ESC [ n final, with the parameter omitted when it is 1 (the default) */
+static void emit_csi_n(uint8_t n, char fin)
 {
-    if (v >= 100u)
-    {
-        if (pos < sizeof(s_tx_scratch)) { s_tx_scratch[pos++] = (char)('0' + (v / 100u)); }
-        v %= 100u;
-        if (pos < sizeof(s_tx_scratch)) { s_tx_scratch[pos++] = (char)('0' + (v / 10u)); }
-    }
-    else if (v >= 10u)
-    {
-        if (pos < sizeof(s_tx_scratch)) { s_tx_scratch[pos++] = (char)('0' + (v / 10u)); }
-    }
-    if (pos < sizeof(s_tx_scratch)) { s_tx_scratch[pos++] = (char)('0' + (v % 10u)); }
-    return pos;
+    emit('\x1b'); emit('[');
+    if (n > 1u) { emit_num(n); }
+    emit(fin);
 }
 
-static void flush_if_needed(uint16_t *pos)
+static void flush_if_needed(void)
 {
-    if (*pos >= (uint16_t)(sizeof(s_tx_scratch) - 32u))
+    if (s_pos >= (uint16_t)(sizeof(s_tx_scratch) - 40u))
     {
-        send(*pos);
-        *pos = 0u;
+        send(s_pos);
+        s_pos = 0u;
     }
+}
+
+/* Cheapest way to put the cursor at (r, c); will_print = a character is printed next */
+static void move_to(uint8_t r, uint8_t c, bool will_print)
+{
+    uint8_t best = (uint8_t)(4u + digits((uint8_t)(r + 1u)) + digits((uint8_t)(c + 1u)));
+    uint8_t mode = 0u;   /* 0 CUP, 1 CUF, 2 CR, 3 CR/LF, 4 pending wrap does it */
+
+    if (r == s_cr)
+    {
+        if ((c == s_cc) && (s_cc < DISP_W)) { return; }
+        if ((c > s_cc) && (s_cc < DISP_W))
+        {
+            uint8_t g = (uint8_t)(c - s_cc);
+            uint8_t cost = (uint8_t)(3u + ((g > 1u) ? digits(g) : 0u));
+            if (cost < best) { best = cost; mode = 1u; }
+        }
+        if ((c == 0u) && (best > 1u)) { best = 1u; mode = 2u; }
+    }
+    else if ((r > s_cr) && (c == 0u))
+    {
+        uint8_t dr = (uint8_t)(r - s_cr);
+        if ((s_cc == DISP_W) && (dr == 1u) && will_print) { best = 0u; mode = 4u; }
+        else
+        {
+            uint8_t cost = (uint8_t)(dr + ((s_cc != 0u) ? 1u : 0u));
+            if (cost < best) { best = cost; mode = 3u; }
+        }
+    }
+
+    switch (mode)
+    {
+    case 0u:
+        emit('\x1b'); emit('[');
+        emit_num((uint8_t)(r + 1u)); emit(';'); emit_num((uint8_t)(c + 1u)); emit('H');
+        break;
+    case 1u: emit_csi_n((uint8_t)(c - s_cc), 'C'); break;
+    case 2u: emit('\r'); break;
+    case 3u:
+    {
+        uint8_t i;
+        if (s_cc != 0u) { emit('\r'); }
+        for (i = s_cr; i < r; i++) { emit('\n'); }
+        break;
+    }
+    default: break;
+    }
+    s_cr = r;
+    s_cc = c;
+}
+
+static void emit_sgr(bool has_fg, uint8_t fg, bool has_bg, uint8_t bg)
+{
+    emit('\x1b'); emit('[');
+    if (has_fg) { emit_num((fg < 8u) ? (uint8_t)(30u + fg) : (uint8_t)(82u + fg)); }
+    if (has_fg && has_bg) { emit(';'); }
+    if (has_bg) { emit_num((bg < 8u) ? (uint8_t)(40u + bg) : (uint8_t)(92u + bg)); }
+    emit('m');
+}
+
+static void emit_cell_char(uint8_t t, uint8_t b)
+{
+    if (t == b)
+    {
+        /* Same colour top and bottom: a space on that background */
+        if (s_cur_bg != t) { emit_sgr(false, 0u, true, t); s_cur_bg = t; }
+        emit(' ');
+    }
+    else if ((s_cur_fg == b) && (s_cur_bg == t))
+    {
+        /* Colours already swapped: lower half block U+2584, no SGR */
+        emit('\xE2'); emit('\x96'); emit('\x84');
+    }
+    else
+    {
+        bool nf = (s_cur_fg != t);
+        bool nb = (s_cur_bg != b);
+        if (nf || nb) { emit_sgr(nf, t, nb, b); s_cur_fg = t; s_cur_bg = b; }
+        emit('\xE2'); emit('\x96'); emit('\x80');   /* U+2580 upper half block */
+    }
+    s_cc++;
 }
 
 void display_init(void)
 {
     memset(s_prev_top, 0xFF, sizeof(s_prev_top));
     memset(s_prev_bot, 0xFF, sizeof(s_prev_bot));
-    const char *init = "\x1b[2J\x1b[H\x1b[?25l";
+    const char *init = "\x1b[0m\x1b[2J\x1b[H\x1b[?25l";
     uart_write_all(UART_A0, init, (uint16_t)strlen(init));
+    s_cur_fg = 0xFFu; s_cur_bg = 0xFFu;
+    s_cr = 0u; s_cc = 0u;
+    s_have_hint = false;
+    s_frame_n = 0u;
 }
 
-void display_present(const uint8_t *fb)
+/* Cells the row moved since the last presented frame: >0 = content moves left (DCH) */
+static int8_t row_shift(uint8_t r, const frame_hint_t *h)
 {
-    uint16_t pos = 0u;
+    uint8_t y0 = (uint8_t)(r * 2u), y1 = (uint8_t)(y0 + 1u);
+    uint8_t xn0 = (y0 < h->split_row) ? h->x_top : h->x_split;
+    uint8_t xn1 = (y1 < h->split_row) ? h->x_top : h->x_split;
+    uint8_t xp0 = (y0 < s_hint.split_row) ? s_hint.x_top : s_hint.x_split;
+    uint8_t xp1 = (y1 < s_hint.split_row) ? s_hint.x_top : s_hint.x_split;
+    int8_t  d;
+    if ((xn0 != xn1) || (xp0 != xp1)) { return 0; }
+    d = (int8_t)((xn0 - xp0) & 0x7F);
+    if (d > 64) { d = (int8_t)(d - 128); }
+    return ((d > MAX_SHIFT) || (d < -MAX_SHIFT)) ? 0 : d;
+}
+
+void display_present(const uint8_t *fb, const frame_hint_t *hint)
+{
     uint8_t  r, c;
-    uint8_t  last_fg = 0xFFu;
-    uint8_t  last_bg = 0xFFu;
+    uint8_t  nt[DISP_W], nb[DISP_W];
+    bool     can_shift = (hint != 0) && s_have_hint && (hint->y == s_hint.y);
+    uint8_t  resync_row = 0xFFu;
+
+    s_pos = 0u;
+    /* Safety net: re-send one row every 16th frame, so line noise can't leave stale cells for long */
+    if ((s_frame_n & 15u) == 0u) { resync_row = (uint8_t)((s_frame_n >> 4) % (DISP_H / 2u)); }
+    s_frame_n++;
 
     for (r = 0u; r < (DISP_H / 2u); r++)
     {
-        bool moved = false;
-        uint16_t top_row = (uint16_t)((uint16_t)(r * 2u) * DISP_W);
-        uint16_t bot_row = (uint16_t)(top_row + DISP_W);
+        uint16_t top_row  = (uint16_t)((uint16_t)(r * 2u) * DISP_W);
+        uint16_t bot_row  = (uint16_t)(top_row + DISP_W);
         uint16_t cell_row = (uint16_t)((uint16_t)r * DISP_W);
+        uint8_t *pt = &s_prev_top[cell_row];
+        uint8_t *pb = &s_prev_bot[cell_row];
+        uint8_t  n0 = 0u;
+        int8_t   d  = can_shift ? row_shift(r, hint) : 0;
+
+        if (r == resync_row) { memset(pt, 0xFF, DISP_W); memset(pb, 0xFF, DISP_W); }
 
         for (c = 0u; c < DISP_W; c++)
         {
-            uint8_t fg = k_nes_to_ansi[fb[top_row + c] & 0x3Fu];
-            uint8_t bg = k_nes_to_ansi[fb[bot_row + c] & 0x3Fu];
+            nt[c] = k_nes_to_ansi[fb[top_row + c] & 0x3Fu];
+            nb[c] = k_nes_to_ansi[fb[bot_row + c] & 0x3Fu];
+            if ((pt[c] != nt[c]) || (pb[c] != nb[c])) { n0++; }
+        }
 
-            if (s_prev_top[cell_row + c] == fg && s_prev_bot[cell_row + c] == bg)
+        if ((d != 0) && (n0 > 2u))
+        {
+            uint8_t n  = (uint8_t)((d > 0) ? d : -d);
+            uint8_t n1 = n;   /* the cells shifted in are always redrawn */
+            if (d > 0)
             {
-                moved = false;
-                continue;
+                for (c = 0u; c < (uint8_t)(DISP_W - n); c++)
+                { if ((pt[c + n] != nt[c]) || (pb[c + n] != nb[c])) { n1++; } }
             }
-            s_prev_top[cell_row + c] = fg;
-            s_prev_bot[cell_row + c] = bg;
+            else
+            {
+                for (c = n; c < DISP_W; c++)
+                { if ((pt[c - n] != nt[c]) || (pb[c - n] != nb[c])) { n1++; } }
+            }
+            if ((uint8_t)(n1 + 2u) < n0)
+            {
+                flush_if_needed();
+                move_to(r, 0u, false);
+                if (d > 0)
+                {
+                    emit_csi_n(n, 'P');
+                    memmove(pt, pt + n, (size_t)(DISP_W - n));
+                    memmove(pb, pb + n, (size_t)(DISP_W - n));
+                    memset(pt + (DISP_W - n), 0xFF, n);
+                    memset(pb + (DISP_W - n), 0xFF, n);
+                }
+                else
+                {
+                    emit_csi_n(n, '@');
+                    memmove(pt + n, pt, (size_t)(DISP_W - n));
+                    memmove(pb + n, pb, (size_t)(DISP_W - n));
+                    memset(pt, 0xFF, n);
+                    memset(pb, 0xFF, n);
+                }
+            }
+        }
 
-            if (!moved)
-            {
-                pos = puts_buf(pos, "\x1b[");
-                pos = put_u8(pos, (uint8_t)(r + 1u));
-                s_tx_scratch[pos++] = ';';
-                pos = put_u8(pos, (uint8_t)(c + 1u));
-                s_tx_scratch[pos++] = 'H';
-                moved = true;
-            }
-            if (fg != last_fg || bg != last_bg)
-            {
-                uint8_t fg_code = (fg < 8u) ? (uint8_t)(30u + fg) : (uint8_t)(82u + fg);
-                uint8_t bg_code = (bg < 8u) ? (uint8_t)(40u + bg) : (uint8_t)(92u + bg);
-                pos = puts_buf(pos, "\x1b[");
-                pos = put_u8(pos, fg_code);
-                s_tx_scratch[pos++] = ';';
-                pos = put_u8(pos, bg_code);
-                s_tx_scratch[pos++] = 'm';
-                last_fg = fg;
-                last_bg = bg;
-            }
-            /* UTF-8 Upper Half Block (U+2580) */
-            pos = puts_buf(pos, "\xE2\x96\x80");
-            flush_if_needed(&pos);
+        for (c = 0u; c < DISP_W; c++)
+        {
+            if ((pt[c] == nt[c]) && (pb[c] == nb[c])) { continue; }
+            pt[c] = nt[c];
+            pb[c] = nb[c];
+            flush_if_needed();
+            move_to(r, c, true);
+            emit_cell_char(nt[c], nb[c]);
         }
     }
-    if (pos > 0u)
-    {
-        pos = puts_buf(pos, "\x1b[0m");
-        send(pos);
-    }
+
+    if (hint != 0) { s_hint = *hint; s_have_hint = true; } else { s_have_hint = false; }
+    if (s_pos > 0u) { send(s_pos); }
 }

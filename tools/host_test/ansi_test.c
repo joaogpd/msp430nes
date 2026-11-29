@@ -1,0 +1,110 @@
+/* Host test of nes/render_ansi.c: runs SMB, presents every STEP-th frame, decodes the ANSI stream with a
+ * small VT interpreter (CUP, CUF, CR, LF, SGR, DCH, ICH, U+2580/2584, space, autowrap) and checks the decoded
+ * 64x30 grid equals the renderer's framebuffer. Prints bytes per presented frame (avg, p95 overall/scrolling). */
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
+#define CPU6502_HOST_TEST 1
+#define CPU6502_TRACE()
+#define CPU6502_IDLE_ENABLED 1
+#include "nes/cpu6502.c"
+#include "nes/bus.c"
+#include "nes/ppu.h"
+#include "nes/rom_data.h"
+#include "nes/render_ansi.c"
+
+#define W 64
+#define H 30
+static uint8_t g_ch[H][W], g_fg[H][W], g_bg[H][W];
+static int vr, vc, wrap; static uint8_t sfg = 7, sbg = 0;
+static uint8_t g_stream[1 << 16]; static int g_n;
+void uart_write_all(uart_id_t id, const void *d, uint16_t n) { memcpy(g_stream + g_n, d, n); g_n += n; }
+bool uart_tx_idle(uart_id_t id) { return true; }
+
+static void blank(int r, int c) { g_ch[r][c] = ' '; g_fg[r][c] = sfg; g_bg[r][c] = sbg; }
+static void put(uint8_t ch)
+{
+    if (wrap) { vc = 0; vr++; wrap = 0; if (vr >= H) { fprintf(stderr, "scrolled!\n"); exit(2); } }
+    g_ch[vr][vc] = ch; g_fg[vr][vc] = sfg; g_bg[vr][vc] = sbg;
+    if (vc == W - 1) wrap = 1; else vc++;
+}
+static void decode(const uint8_t *s, int n)
+{
+    int i = 0;
+    while (i < n) {
+        uint8_t b = s[i];
+        if (b == 0x1b) {
+            if (s[i + 1] != '[') { fprintf(stderr, "bad esc\n"); exit(2); }
+            i += 2; int p[4] = {0}, np = 0, have = 0; if (s[i] == '?') { while (s[i] < 0x40) i++; i++; continue; }
+            while (s[i] < 0x40) { if (s[i] == ';') { np++; } else { p[np] = p[np] * 10 + s[i] - '0'; have = 1; } i++; }
+            np++; uint8_t f = s[i++]; int p0 = p[0] ? p[0] : 1;
+            if (f == 'H') { vr = (p[0] ? p[0] : 1) - 1; vc = (np > 1 && p[1] ? p[1] : 1) - 1; wrap = 0; if (vr >= H || vc >= W) { fprintf(stderr, "cup oob\n"); exit(2);} }
+            else if (f == 'C') { if (wrap) { fprintf(stderr, "CUF in wrap\n"); } vc += p0; if (vc > W - 1) vc = W - 1; wrap = 0; }
+            else if (f == 'P') { wrap = 0; for (int c = vc; c < W; c++) { if (c + p0 < W) { g_ch[vr][c] = g_ch[vr][c + p0]; g_fg[vr][c] = g_fg[vr][c + p0]; g_bg[vr][c] = g_bg[vr][c + p0]; } else blank(vr, c); } }
+            else if (f == '@') { wrap = 0; for (int c = W - 1; c >= vc; c--) { if (c - p0 >= vc) { g_ch[vr][c] = g_ch[vr][c - p0]; g_fg[vr][c] = g_fg[vr][c - p0]; g_bg[vr][c] = g_bg[vr][c - p0]; } else blank(vr, c); } }
+            else if (f == 'J') { sfg = 7; for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) blank(r, c); }
+            else if (f == 'm') {
+                if (!have) { sfg = 7; sbg = 0; }
+                for (int k = 0; k < np; k++) { int v = p[k];
+                    if (v == 0) { sfg = 7; sbg = 0; }
+                    else if (v >= 30 && v <= 37) sfg = v - 30; else if (v >= 90 && v <= 97) sfg = v - 90 + 8;
+                    else if (v >= 40 && v <= 47) sbg = v - 40; else if (v >= 100 && v <= 107) sbg = v - 100 + 8;
+                    else { fprintf(stderr, "bad sgr %d\n", v); exit(2); } }
+            } else { fprintf(stderr, "bad csi %c\n", f); exit(2); }
+        } else if (b == '\r') { vc = 0; wrap = 0; i++; }
+        else if (b == '\n') { vr++; if (vr >= H) { fprintf(stderr, "LF scrolled\n"); exit(2);} i++; }
+        else if (b == ' ') { put(' '); i++; }
+        else if (b == 0xE2) { put(s[i + 2] == 0x80 ? 'U' : 'L'); i += 3; }
+        else { fprintf(stderr, "bad byte %02x\n", b); exit(2); }
+    }
+}
+static int cmp(const void *a, const void *b) { return *(int *)a - *(int *)b; }
+static int p95(int *v, int n) { if (!n) return 0; qsort(v, n, sizeof(int), cmp); return v[(int)(n * 0.95)]; }
+
+int main(int argc, char **argv)
+{
+    int frames = argc > 1 ? atoi(argv[1]) : 3000, step = argc > 2 ? atoi(argv[2]) : 1;
+    static int all[8000], scr[8000]; int na = 0, ns = 0; long tot = 0, totscr = 0;
+    uint8_t pad_prev = 0;
+    nes_bus_init(k_rom_prg, ROM_PRG_SIZE, k_rom_chr, ROM_VERT_MIRROR != 0);
+    cpu6502_reset();
+    display_init(); g_n = 0; decode(g_stream, 0);
+    const char *init = "\x1b[2J"; decode((const uint8_t *)init, 4);
+    uint8_t px_prev = 0, last_x = 0; int bad = 0;
+    for (int f = 0; f < frames; f++) {
+        uint8_t pad = 0;
+        if (f >= 100 && f < 104) pad |= NES_BTN_START;
+        if (f >= 180) pad |= NES_BTN_RIGHT;
+        if (f >= 180 && (f % 50) < 20) pad |= NES_BTN_A;
+        if (f >= 400 && (f % 90) < 30) pad |= NES_BTN_B;
+        if (f >= 1500 && f < 1530) pad = NES_BTN_LEFT;   /* some leftward scroll */
+        nes_bus_set_pad1(pad);
+        ppu_exit_vblank();
+        uint16_t cyc = cpu6502_run(3500u);
+        ppu_set_sprite0_hit();
+        if (cyc < 29780u - 2273u) (void)cpu6502_run((uint16_t)(29780u - 2273u - cyc));
+        if (ppu_enter_vblank()) cpu6502_nmi();
+        (void)cpu6502_run(2273u);
+        if (f % step) continue;
+        static uint8_t fb[64 * 60];
+        ppu_render_frame(fb);
+        frame_hint_t h; ppu_frame_hint(&h);
+        g_n = 0; display_present(fb, &h);
+        decode(g_stream, g_n);
+        for (int r = 0; r < H; r++) for (int c = 0; c < W; c++) {
+            uint8_t t = k_nes_to_ansi[fb[(2 * r) * 64 + c] & 63], b = k_nes_to_ansi[fb[(2 * r + 1) * 64 + c] & 63];
+            int ok;
+            if (t == b) ok = (g_bg[r][c] == t) && (g_ch[r][c] == ' ' || g_fg[r][c] == t || 1) && (g_ch[r][c] == ' ');
+            else if (g_ch[r][c] == 'U') ok = g_fg[r][c] == t && g_bg[r][c] == b;
+            else ok = (g_ch[r][c] == 'L') && g_bg[r][c] == t && g_fg[r][c] == b;
+            if (!ok && bad++ < 5) fprintf(stderr, "MISMATCH f%d r%d c%d\n", f, r, c);
+        }
+        all[na++] = g_n; tot += g_n;
+        if (f > 180 && (h.x_split != last_x)) { scr[ns++] = g_n; totscr += g_n; }
+        last_x = h.x_split;
+    }
+    printf("step %d: presented %d, mismatches %d, avg %ld B/f, p95 %d; scrolling: %d frames avg %ld p95 %d\n",
+           step, na, bad, tot / na, p95(all, na), ns, ns ? totscr / ns : 0, p95(scr, ns));
+    return bad != 0;
+}
