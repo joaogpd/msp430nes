@@ -17,7 +17,7 @@
 #define FRAME_CYCLES    29780u
 #define VBLANK_CYCLES   2273u
 #define SPRITE0_CYCLES  3500u           /* CPU cycles from frame top to the HUD sprite 0 hit */
-#define MIN_RENDER_GAP  5u              /* render at most every 5th frame: a picture costs ~45 ms (renderer redraws everything); lower once rendering is incremental */
+#define MIN_RENDER_GAP  3u              /* render at most every 3rd frame: a picture costs ~15-30 ms (render 6-8 ms, ANSI encode 11-20 ms) */
 #define FRAME_MCLK      (MCLK_HZ / 60u)  /* 60 Hz pacing */
 #define MCLK_HZ         16000000ul
 #define STATS_PERIOD    MCLK_HZ          /* window title update, in MCLK cycles (~1 s) */
@@ -102,7 +102,25 @@ static void stats_report(uint32_t elapsed, uint16_t frames, uint16_t rendered,
     pos = put_dec(pos, (rendered != 0u) ? (rend_cyc / rendered / (MCLK_HZ / 1000u)) : 0u);
     pos = put_str(pos, "+");
     pos = put_dec(pos, (rendered != 0u) ? (pres_cyc / rendered / (MCLK_HZ / 1000u)) : 0u);
-    pos = put_str(pos, "ms");
+    pos = put_str(pos, "ms");
+#ifdef PPU_PROF
+    if (ppu_prof_n != 0u)
+    {
+        pos = put_str(pos, " pl");
+        pos = put_dec(pos, ppu_prof_plan / ppu_prof_n / 16u);
+        pos = put_str(pos, " bg");
+        pos = put_dec(pos, ppu_prof_bg / ppu_prof_n / 16u);
+        pos = put_str(pos, " sp");
+        pos = put_dec(pos, ppu_prof_spr / ppu_prof_n / 16u);
+        pos = put_str(pos, "us f");
+        pos = put_dec(pos, ppu_prof_full / ppu_prof_n);
+        pos = put_str(pos, " s");
+        pos = put_dec(pos, ppu_prof_shift / ppu_prof_n);
+    }
+    ppu_prof_plan = ppu_prof_bg = ppu_prof_spr = 0u;
+    ppu_prof_full = ppu_prof_shift = ppu_prof_n = 0u;
+#endif
+    pos = put_str(pos, "\007");
     uart_write_all(UART_A0, s_title, pos);
 }
 
@@ -183,7 +201,7 @@ int main(void)
             frame_hint_t hint;
             ppu_frame_hint(&hint);
             display_present(s_fb, &hint);
-            st_rcyc += timer_cyc_now() - t_r;
+            st_pcyc +=timer_cyc_now() - t_r;
             st_rend++;
         }
 

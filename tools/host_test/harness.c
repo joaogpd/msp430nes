@@ -42,6 +42,7 @@ static uint8_t pad_for(int f)
 int main(int argc, char **argv)
 {
     int frames = (argc > 1) ? atoi(argv[1]) : 1500;
+    int gap = (argc > 2) ? atoi(argv[2]) : 1;
     uint64_t instrs = 0;
     nes_bus_init(k_rom_prg, ROM_PRG_SIZE, k_rom_chr, ROM_VERT_MIRROR != 0);
 #ifdef OLD
@@ -73,7 +74,7 @@ int main(int argc, char **argv)
         uint16_t pc = PC16(s_pcp);
 #endif
         static uint8_t fb[64 * 60];
-        ppu_render_frame(fb);
+        if (f % gap == 0) ppu_render_frame(fb);
         if (f == 120 || f == 600) {
             char fn[32]; sprintf(fn, "fb_%d.bin", f);
             FILE *o = fopen(fn, "wb"); fwrite(fb, 1, sizeof fb, o); fclose(o);

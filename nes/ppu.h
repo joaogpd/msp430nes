@@ -16,4 +16,11 @@ void    ppu_render_frame(uint8_t *fb_64x60);
 void    ppu_frame_hint(frame_hint_t *h);        /* scroll used by the last ppu_render_frame */
 void    ppu_set_sprite0_hit(void);
 
+/* Temporary profiling (title shows per-picture plan/bg/sprite time in us, and rows drawn full/shifted) */
+#ifdef __MSP430__
+// #define PPU_PROF 1   /* uncomment: per-picture plan/bg/sprite times in the title */
+extern uint32_t ppu_prof_plan, ppu_prof_bg, ppu_prof_spr;
+extern uint16_t ppu_prof_full, ppu_prof_shift, ppu_prof_n;
+#endif
+
 #endif /* NES_PPU_H_ */
