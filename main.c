@@ -80,7 +80,7 @@ static uint16_t put_str(uint16_t pos, const char *str)
  * Integer math, called ~once a second.
  */
 static void stats_report(uint32_t elapsed, uint16_t frames, uint16_t rendered,
-                         uint32_t tx_bytes, uint32_t emu_cyc, uint32_t instrs, uint32_t idle_cyc)
+                         uint32_t tx_bytes, uint32_t rend_cyc, uint32_t emu_cyc, uint32_t instrs, uint32_t idle_cyc)
 {
     uint32_t ms    = elapsed / (MCLK_HZ / 1000u);
     uint32_t fps10 = (ms != 0u) ? (((uint32_t)frames * 10000u) / ms) : 0u;
@@ -122,6 +122,7 @@ int main(void)
     uint32_t st_emu    = 0u;
     uint16_t st_frames = 0u;
     uint16_t st_rend   = 0u;
+    uint32_t st_rcyc   = 0u;
 
     uint8_t  gap      = 0u;
     uint32_t deadline = timer_cyc_now();
@@ -167,11 +168,13 @@ int main(void)
         if ((gap >= MIN_RENDER_GAP) && display_ready())
         {
             gap = 0u;
+            uint32_t t_r = timer_cyc_now();
             board_led1_toggle();
             ppu_render_frame(s_fb);
             frame_hint_t hint;
             ppu_frame_hint(&hint);
             display_present(s_fb, &hint);
+            st_rcyc += timer_cyc_now() - t_r;
             st_rend++;
         }
 
@@ -193,7 +196,7 @@ int main(void)
         if (((now - st_t0) >= STATS_PERIOD) && display_ready())
         {
             uint32_t tx = display_tx_bytes();
-            stats_report(now - st_t0, st_frames, st_rend, tx - st_tx0, st_emu, cpu6502_instrs,
+            stats_report(now - st_t0, st_frames, st_rend, tx - st_tx0, st_rcyc, st_emu, cpu6502_instrs,
                          cpu6502_idle_cycles);
             st_t0     = now;
             st_tx0    = tx;
@@ -202,6 +205,7 @@ int main(void)
             cpu6502_idle_cycles = 0u;
             st_frames = 0u;
             st_rend   = 0u;
+            st_rcyc   = 0u;
         }
     }
 }

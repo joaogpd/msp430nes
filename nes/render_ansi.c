@@ -214,6 +214,8 @@ void display_present(const uint8_t *fb, const frame_hint_t *hint)
             if ((pt[c] != nt[c]) || (pb[c] != nb[c])) { n0++; }
         }
 
+        if (n0 == 0u) { continue; }   /* row unchanged: nothing to shift or send */
+
         if ((d != 0) && (n0 > 2u))
         {
             uint8_t n  = (uint8_t)((d > 0) ? d : -d);
