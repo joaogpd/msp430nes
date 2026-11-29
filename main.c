@@ -16,11 +16,15 @@
 #define FRAME_CYCLES    29780u
 #define VBLANK_CYCLES   2273u
 #define SPRITE0_CYCLES  3500u           /* CPU cycles from frame top to the HUD sprite 0 hit */
-#define FRAME_SKIP      2u
+#define MIN_RENDER_GAP  2u              /* render at most every 2nd frame (renderer is slow) */
+#define FRAME_MCLK      (MCLK_HZ / 60u)  /* 60 Hz pacing */
 #define MCLK_HZ         16000000ul
 #define STATS_PERIOD    MCLK_HZ          /* window title update, in MCLK cycles (~1 s) */
 
-static uint8_t s_uart_tx_buf[128];
+/* TX ring big enough for a whole frame of ANSI output, so display_present()
+ * normally just queues bytes and returns. FRAM: no room in SRAM. */
+#pragma PERSISTENT(s_uart_tx_buf)
+static uint8_t s_uart_tx_buf[8192] = { 0 };
 static volatile uint8_t s_pad_latched;
 static char s_title[64];
 
@@ -113,7 +117,8 @@ int main(void)
     uint16_t st_frames = 0u;
     uint16_t st_rend   = 0u;
 
-    uint8_t fskip = 0u;
+    uint8_t  gap      = 0u;
+    uint32_t deadline = timer_cyc_now();
     for (;;)
     {
         uint32_t t_emu = timer_cyc_now();
@@ -149,18 +154,35 @@ int main(void)
         st_emu   += timer_cyc_now() - t_emu;
         st_frames++;
 
-        /* Render every FRAME_SKIP frames */
-        if (++fskip >= FRAME_SKIP)
+        /* Render only when the previous frame has drained from the UART: a
+         * busy link drops the frame (and its render cost) instead of
+         * stalling the emulation. */
+        if (gap < MIN_RENDER_GAP) { gap++; }
+        if ((gap >= MIN_RENDER_GAP) && display_ready())
         {
-            fskip = 0u;
+            gap = 0u;
             board_led1_toggle();
             ppu_render_frame(s_fb);
             display_present(s_fb);
             st_rend++;
         }
 
+        /* 60 Hz pacing: wait for the frame boundary if we are early; if late,
+         * restart the schedule rather than trying to catch up. */
+        deadline += FRAME_MCLK;
         uint32_t now = timer_cyc_now();
-        if ((now - st_t0) >= STATS_PERIOD)
+        if ((int32_t)(deadline - now) > 0)
+        {
+            while ((int32_t)(deadline - timer_cyc_now()) > 0) { }
+            now = timer_cyc_now();
+        }
+        else
+        {
+            deadline = now;
+        }
+
+        /* Stats title only when the UART is idle; otherwise retry next frame */
+        if (((now - st_t0) >= STATS_PERIOD) && display_ready())
         {
             uint32_t tx = display_tx_bytes();
             stats_report(now - st_t0, st_frames, st_rend, tx - st_tx0, st_emu, cpu6502_instrs,

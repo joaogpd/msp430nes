@@ -25,6 +25,11 @@ static void send(uint16_t n)
     s_tx_bytes += n;
 }
 
+bool display_ready(void)
+{
+    return uart_tx_idle(UART_A0);
+}
+
 uint32_t display_tx_bytes(void)
 {
     return s_tx_bytes;

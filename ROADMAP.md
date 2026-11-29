@@ -78,8 +78,9 @@ So a one-column scroll costs one new column plus the status bar, not a full redr
 - [x] Improve downsampling: pick the majority colour in each 4x4 block instead of the first non-transparent one.
 
 ### Phase 2: decouple emulation from output
-- [ ] Present a frame only if the backend's `ready()` is true; otherwise drop it, so the game never slows down for the UART.
-- [ ] Pace to 60 Hz with the timer, for when emulation is faster than real time.
+- [x] Present a frame only if the backend's `ready()` is true; otherwise drop it, so the game never slows down for the UART. `display_ready()` = UART TX idle (previous frame fully sent); a dropped frame also skips `ppu_render_frame`. TX ring is now 8 KB in FRAM (`#pragma PERSISTENT`), so `display_present()` only queues bytes unless a frame exceeds 8 KB. Render at most every 2nd frame (`MIN_RENDER_GAP`). The stats title is sent only when TX is idle (retried next frame).
+- [x] Pace to 60 Hz with the timer, for when emulation is faster than real time: busy-wait on `timer_cyc_now()` to a 266,667-cycle deadline; when late, the deadline restarts (no catch-up), so it costs one compare today.
+- Gameplay fps with this: _waiting for the user's report_.
 
 ### Phase 3: speed (CPU is the real limit)
 
