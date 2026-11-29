@@ -80,7 +80,7 @@ static uint16_t put_str(uint16_t pos, const char *str)
  * Integer math, called ~once a second.
  */
 static void stats_report(uint32_t elapsed, uint16_t frames, uint16_t rendered,
-                         uint32_t tx_bytes, uint32_t rend_cyc, uint32_t emu_cyc, uint32_t instrs, uint32_t idle_cyc)
+                         uint32_t tx_bytes, uint32_t rend_cyc, uint32_t pres_cyc, uint32_t emu_cyc, uint32_t instrs, uint32_t idle_cyc)
 {
     uint32_t ms    = elapsed / (MCLK_HZ / 1000u);
     uint32_t fps10 = (ms != 0u) ? (((uint32_t)frames * 10000u) / ms) : 0u;
@@ -100,6 +100,8 @@ static void stats_report(uint32_t elapsed, uint16_t frames, uint16_t rendered,
     pos = put_dec(pos, ((uint32_t)rendered * 1000ul) / ms);
     pos = put_str(pos, "p/s ");
     pos = put_dec(pos, (rendered != 0u) ? (rend_cyc / rendered / (MCLK_HZ / 1000u)) : 0u);
+    pos = put_str(pos, "+");
+    pos = put_dec(pos, (rendered != 0u) ? (pres_cyc / rendered / (MCLK_HZ / 1000u)) : 0u);
     pos = put_str(pos, "ms");
     uart_write_all(UART_A0, s_title, pos);
 }
@@ -127,6 +129,7 @@ int main(void)
     uint16_t st_frames = 0u;
     uint16_t st_rend   = 0u;
     uint32_t st_rcyc   = 0u;
+    uint32_t st_pcyc   = 0u;
 
     uint8_t  gap      = 0u;
     uint32_t deadline = timer_cyc_now();
@@ -175,6 +178,8 @@ int main(void)
             uint32_t t_r = timer_cyc_now();
             board_led1_toggle();
             ppu_render_frame(s_fb);
+            st_rcyc += timer_cyc_now() - t_r;
+            t_r = timer_cyc_now();
             frame_hint_t hint;
             ppu_frame_hint(&hint);
             display_present(s_fb, &hint);
@@ -200,7 +205,7 @@ int main(void)
         if (((now - st_t0) >= STATS_PERIOD) && display_ready())
         {
             uint32_t tx = display_tx_bytes();
-            stats_report(now - st_t0, st_frames, st_rend, tx - st_tx0, st_rcyc, st_emu, cpu6502_instrs,
+            stats_report(now - st_t0, st_frames, st_rend, tx - st_tx0, st_rcyc, st_pcyc, st_emu, cpu6502_instrs,
                          cpu6502_idle_cycles);
             st_t0     = now;
             st_tx0    = tx;
@@ -210,6 +215,7 @@ int main(void)
             st_frames = 0u;
             st_rend   = 0u;
             st_rcyc   = 0u;
+            st_pcyc   = 0u;
         }
     }
 }
